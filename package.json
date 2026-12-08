@@ -1,0 +1,16 @@
+{
+  "name": "drf-system-bot",
+  "version": "1.0.0",
+  "description": "DRF SYSTEM - Drift Time character system",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
