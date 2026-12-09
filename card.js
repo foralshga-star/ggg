@@ -38,7 +38,7 @@ function buildSvg(rec, faceBuf) {
   }).join('');
 
   const face = faceBuf
-    ? `<image x="60" y="185" width="270" height="340" preserveAspectRatio="xMidYMid slice" clip-path="url(#face)"
+    ? `<image x="60" y="185" width="270" height="340" preserveAspectRatio="none"
          xlink:href="data:${mimeOf(faceBuf)};base64,${faceBuf.toString('base64')}"/>`
     : `<rect x="60" y="185" width="270" height="340" rx="18" fill="#4a4b4e"/>`;
 
@@ -48,7 +48,6 @@ function buildSvg(rec, faceBuf) {
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b3c3e"/><stop offset="1" stop-color="#1e1f21"/></linearGradient>
     <linearGradient id="hd" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8e9093"/><stop offset=".5" stop-color="#c2c4c7"/><stop offset="1" stop-color="#8e9093"/></linearGradient>
-    <clipPath id="face"><rect x="60" y="185" width="270" height="340" rx="18"/></clipPath>
   </defs>
   <rect width="${W}" height="${H}" rx="28" fill="url(#bg)"/>
   <rect x="10" y="10" width="${W - 20}" height="${H - 20}" rx="22" fill="none" stroke="#9a9c9f" stroke-width="2"/>
@@ -70,9 +69,28 @@ function buildSvg(rec, faceBuf) {
 </svg>`;
 }
 
-function renderIdCard(rec, faceBuf) {
+// تجهيز صورة الوجه: تحويل لـ PNG + قص بنفس مقاس الإطار + زوايا مدورة (يدعم jpg/png/webp وغيرها)
+async function prepareFace(buf) {
+  try {
+    const sharp = require('sharp');
+    const mask = Buffer.from('<svg width="540" height="680"><rect width="540" height="680" rx="36" ry="36"/></svg>');
+    return await sharp(buf)
+      .rotate()
+      .resize(540, 680, { fit: 'cover', position: 'attention' })
+      .ensureAlpha()
+      .composite([{ input: mask, blend: 'dest-in' }])
+      .png()
+      .toBuffer();
+  } catch (e) {
+    console.error('فشل تجهيز صورة الوجه:', e.message);
+    return null;
+  }
+}
+
+async function renderIdCard(rec, faceBuf) {
   const { Resvg } = require('@resvg/resvg-js');
-  const svg = buildSvg(rec, faceBuf);
+  const face = faceBuf ? await prepareFace(faceBuf) : null;
+  const svg = buildSvg(rec, face);
   const resvg = new Resvg(svg, {
     font: {
       fontFiles: [path.join(__dirname, 'fonts', 'DejaVuSans.ttf'), path.join(__dirname, 'fonts', 'DejaVuSans-Bold.ttf')],
@@ -84,4 +102,4 @@ function renderIdCard(rec, faceBuf) {
   return resvg.render().asPng();
 }
 
-module.exports = { buildSvg, renderIdCard };
+module.exports = { buildSvg, renderIdCard, prepareFace };

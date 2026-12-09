@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const {
   EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle,
-  AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType,
+  AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags,
 } = require('discord.js');
 const { load, save, IMG_DIR, banner, sessions } = require('./store');
 const { renderIdCard } = require('./card');
@@ -166,11 +166,11 @@ function isReviewer(member, st) {
     || (st?.reviewerRole && member.roles.cache.has(st.reviewerRole));
 }
 async function cardFile(rec) {
+  // نولد البطاقة من جديد كل مرة عشان تطلع دايماً بآخر تصميم
+  const fp = facePath(rec.guildId, rec.userId);
+  const face = fs.existsSync(fp) ? fs.readFileSync(fp) : null;
   const p = cardPath(rec.guildId, rec.userId);
-  if (!fs.existsSync(p)) {
-    const face = fs.existsSync(facePath(rec.guildId, rec.userId)) ? fs.readFileSync(facePath(rec.guildId, rec.userId)) : null;
-    fs.writeFileSync(p, renderIdCard(rec, face));
-  }
+  fs.writeFileSync(p, await renderIdCard(rec, face));
   return new AttachmentBuilder(p, { name: 'id.png' });
 }
 
@@ -333,7 +333,7 @@ async function handle(interaction, client) {
         components: [panelRow()],
         files: bn ? [new AttachmentBuilder(bn, { name: 'banner.png' })] : [],
       });
-      await interaction.reply({ content: `تم إرسال البنل في ${ch}`, ephemeral: true });
+      await interaction.reply({ content: `تم إرسال البنل في ${ch}`, flags: MessageFlags.Ephemeral });
       return true;
     }
     if (cmd === 'تحديد-رتبة-قبول-الهويات') {
@@ -341,7 +341,7 @@ async function handle(interaction, client) {
       const db = load();
       db.idSettings[interaction.guild.id] = { ...db.idSettings[interaction.guild.id], reviewerRole: role.id };
       save(db);
-      await interaction.reply({ content: `تم تحديد ${role} كرتبة قبول ورفض الهويات.`, ephemeral: true });
+      await interaction.reply({ content: `تم تحديد ${role} كرتبة قبول ورفض الهويات.`, flags: MessageFlags.Ephemeral });
       return true;
     }
     if (cmd === 'تحديد-رتبة-المقبولين-هويات') {
@@ -349,7 +349,7 @@ async function handle(interaction, client) {
       const db = load();
       db.idSettings[interaction.guild.id] = { ...db.idSettings[interaction.guild.id], acceptedRole: role.id };
       save(db);
-      await interaction.reply({ content: `تم تحديد ${role} كرتبة تنعطى للعضو بعد قبول هويته.`, ephemeral: true });
+      await interaction.reply({ content: `تم تحديد ${role} كرتبة تنعطى للعضو بعد قبول هويته.`, flags: MessageFlags.Ephemeral });
       return true;
     }
     if (cmd === 'تحديد-روم-الهويات') {
@@ -357,7 +357,7 @@ async function handle(interaction, client) {
       const db = load();
       db.idSettings[interaction.guild.id] = { ...db.idSettings[interaction.guild.id], reviewChannel: ch.id };
       save(db);
-      await interaction.reply({ content: `تم تحديد ${ch} كروم تقديمات الهويات.`, ephemeral: true });
+      await interaction.reply({ content: `تم تحديد ${ch} كروم تقديمات الهويات.`, flags: MessageFlags.Ephemeral });
       return true;
     }
     return false;
@@ -371,12 +371,12 @@ async function handle(interaction, client) {
     const resetMenu = () => interaction.message.edit({ components: [panelRow()] }).catch(() => {});
 
     if (choice === 'reset') {
-      await interaction.reply({ content: 'تم إعادة الاختيار.', ephemeral: true });
+      await interaction.reply({ content: 'تم إعادة الاختيار.', flags: MessageFlags.Ephemeral });
       await resetMenu();
       return true;
     }
     if (choice === 'create') {
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const r = await startCreation(interaction.user, g);
       await interaction.editReply(r.msg);
       await resetMenu();
@@ -384,20 +384,20 @@ async function handle(interaction, client) {
     }
     if (choice === 'view') {
       await resetMenu();
-      if (!rec) { await interaction.reply({ content: 'ما عندك هوية. اختر **إنشاء هوية**.', ephemeral: true }); return true; }
-      if (rec.status === 'pending') { await interaction.reply({ content: 'هويتك **قيد المراجعة**، انتظر رد الإدارة.', ephemeral: true }); return true; }
-      await interaction.deferReply({ ephemeral: true });
+      if (!rec) { await interaction.reply({ content: 'ما عندك هوية. اختر **إنشاء هوية**.', flags: MessageFlags.Ephemeral }); return true; }
+      if (rec.status === 'pending') { await interaction.reply({ content: 'هويتك **قيد المراجعة**، انتظر رد الإدارة.', flags: MessageFlags.Ephemeral }); return true; }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await interaction.editReply({ embeds: [cardEmbed('هويتك', '**بطاقة هويتك في مملكة دريفت تايم**')], files: [await cardFile(rec)] });
       return true;
     }
     if (choice === 'delete') {
       await resetMenu();
-      if (!rec) { await interaction.reply({ content: 'ما عندك هوية عشان تنحذف.', ephemeral: true }); return true; }
+      if (!rec) { await interaction.reply({ content: 'ما عندك هوية عشان تنحذف.', flags: MessageFlags.Ephemeral }); return true; }
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('id_del_yes').setLabel('تأكيد الحذف').setStyle(ButtonStyle.Danger),
         new ButtonBuilder().setCustomId('id_del_no').setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
       );
-      await interaction.reply({ content: '**متأكد تبي تحذف هويتك؟** ما تقدر ترجعها.', components: [row], ephemeral: true });
+      await interaction.reply({ content: '**متأكد تبي تحذف هويتك؟** ما تقدر ترجعها.', components: [row], flags: MessageFlags.Ephemeral });
       return true;
     }
     return true;
@@ -433,7 +433,7 @@ async function handle(interaction, client) {
     const st = db.idSettings[g.id];
 
     if (!isReviewer(interaction.member, st)) {
-      await interaction.reply({ content: 'ما عندك صلاحية المراجعة.', ephemeral: true });
+      await interaction.reply({ content: 'ما عندك صلاحية المراجعة.', flags: MessageFlags.Ephemeral });
       return true;
     }
     const choice = interaction.values[0];
@@ -443,7 +443,7 @@ async function handle(interaction, client) {
     const rec = db.ids[kk];
     if (!rec || rec.status !== 'pending') {
       await interaction.update({ components: [] });
-      await interaction.followUp({ content: 'هذا التقديم انتهى أو انحذف.', ephemeral: true });
+      await interaction.followUp({ content: 'هذا التقديم انتهى أو انحذف.', flags: MessageFlags.Ephemeral });
       return true;
     }
 
@@ -455,7 +455,7 @@ async function handle(interaction, client) {
       rec.idNumber = genIdNumber(db);
       rec.issuedAt = new Date().toISOString();
       const faceBuf = fs.existsSync(facePath(g.id, userId)) ? fs.readFileSync(facePath(g.id, userId)) : null;
-      fs.writeFileSync(cardPath(g.id, userId), renderIdCard(rec, faceBuf));
+      fs.writeFileSync(cardPath(g.id, userId), await renderIdCard(rec, faceBuf));
       save(db);
 
       if (st?.acceptedRole) {

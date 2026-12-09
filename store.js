@@ -11,9 +11,9 @@ if (!fs.existsSync(IMG_DIR)) fs.mkdirSync(IMG_DIR, { recursive: true });
 function load() {
   try {
     const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    d.settings ||= {}; d.chars ||= {}; d.ids ||= {}; d.idSettings ||= {};
+    d.settings ||= {}; d.chars ||= {}; d.ids ||= {}; d.idSettings ||= {}; d.meta ||= {};
     return d;
-  } catch { return { settings: {}, chars: {}, ids: {}, idSettings: {} }; }
+  } catch { return { settings: {}, chars: {}, ids: {}, idSettings: {}, meta: {} }; }
 }
 
 // حفظ آمن: كتابة مؤقتة ثم استبدال (ما يخرب الملف لو انقطع البوت وسط الحفظ)

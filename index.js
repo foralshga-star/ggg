@@ -6,7 +6,7 @@ const {
   Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder,
   StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, ModalBuilder,
   TextInputBuilder, TextInputStyle, AttachmentBuilder, SlashCommandBuilder,
-  PermissionFlagsBits, ChannelType, InteractionType,
+  PermissionFlagsBits, ChannelType, InteractionType, MessageFlags, Events,
 } = require('discord.js');
 
 /* ===================== الإعدادات ===================== */
@@ -47,14 +47,6 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المقبولين').setDescription('الرتبة اللي تنعطى للشخصية المقبولة').setRequired(true))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-  new SlashCommandBuilder()
-    .setName('نسخة-احتياطية')
-    .setDescription('إرسال نسخة احتياطية لمالك البوت بالخاص (للمالك فقط)'),
-
-  // ملاحظة: ديسكورد ما يسمح بحرف كبير في اسم الأمر، فصار /j بدل /J
-  new SlashCommandBuilder()
-    .setName('j')
-    .setDescription('بدء إنشاء شخصية مباشرة'),
 ].concat(identity.commands).map(c => c.toJSON());
 
 /* ===================== واجهات ===================== */
@@ -188,7 +180,6 @@ function isReviewer(member, settings) {
 }
 
 /* ===================== النسخ الاحتياطي (يوصل مالك البوت بالخاص) ===================== */
-let lastBackupHash = '';
 
 async function getOwner() {
   await client.application.fetch();
@@ -212,15 +203,20 @@ async function sendBackup(user, reason) {
   return true;
 }
 
-// نسخة تلقائية كل 6 ساعات، وترسل فقط إذا صار تغيير
+// نسخة احتياطية يومية لمالك البوت بالخاص (بدون أمر سلاش)
 async function autoBackup() {
   try {
     if (!fs.existsSync(DATA_FILE)) return;
-    const hash = crypto.createHash('md5').update(fs.readFileSync(DATA_FILE)).digest('hex');
-    if (hash === lastBackupHash) return;
+    const db = load();
+    const last = db.meta?.lastBackup ? new Date(db.meta.lastBackup).getTime() : 0;
+    if (Date.now() - last < 24 * 60 * 60 * 1000) return;
     const owner = await getOwner();
     if (!owner) return;
-    if (await sendBackup(owner, 'تلقائية')) lastBackupHash = hash;
+    if (await sendBackup(owner, 'يومية')) {
+      const fresh = load();
+      fresh.meta = { ...fresh.meta, lastBackup: new Date().toISOString() };
+      save(fresh);
+    }
   } catch (e) { console.error('فشل النسخ الاحتياطي', e); }
 }
 
@@ -390,7 +386,7 @@ client.on('interactionCreate', async interaction => {
           components: [panelRow()],
           files: bn ? [new AttachmentBuilder(bn, { name: 'banner.png' })] : [],
         });
-        return interaction.reply({ content: `تم إرسال البنل في ${ch}`, ephemeral: true });
+        return interaction.reply({ content: `تم إرسال البنل في ${ch}`, flags: MessageFlags.Ephemeral });
       }
 
       if (interaction.commandName === 'تحديد-روم-القبول') {
@@ -405,28 +401,10 @@ client.on('interactionCreate', async interaction => {
             .setTitle('تم الحفظ')
             .setDescription(`روم التقديمات: ${ch}\nرتبة المراجعين: ${reviewerRole}\nرتبة المقبولين: ${acceptedRole}`)
             .setFooter(FOOTER)],
-          ephemeral: true,
+          flags: MessageFlags.Ephemeral,
         });
       }
 
-      if (interaction.commandName === 'نسخة-احتياطية') {
-        await interaction.deferReply({ ephemeral: true });
-        const owner = await getOwner().catch(() => null);
-        if (!owner || interaction.user.id !== owner.id)
-          return interaction.editReply('هذا الأمر لمالك البوت فقط.');
-        try {
-          const ok = await sendBackup(owner, 'يدوية');
-          return interaction.editReply(ok ? 'تم إرسال النسخة الاحتياطية لك بالخاص.' : 'ما فيه بيانات محفوظة للحين.');
-        } catch {
-          return interaction.editReply('ما قدرت أرسل لك بالخاص، افتح رسائلك الخاصة وجرب مرة ثانية.');
-        }
-      }
-
-      if (interaction.commandName === 'j') {
-        await interaction.deferReply({ ephemeral: true });
-        const r = await startCreation(interaction.user, interaction.guild);
-        return interaction.editReply(r.msg);
-      }
     }
 
     /* ---- قائمة البنل ---- */
@@ -440,12 +418,12 @@ client.on('interactionCreate', async interaction => {
       const resetMenu = () => interaction.message.edit({ components: [panelRow()] }).catch(() => {});
 
       if (choice === 'reset') {
-        await interaction.reply({ content: 'تم إعادة الاختيار.', ephemeral: true });
+        await interaction.reply({ content: 'تم إعادة الاختيار.', flags: MessageFlags.Ephemeral });
         return resetMenu();
       }
 
       if (choice === 'create') {
-        await interaction.deferReply({ ephemeral: true });
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const r = await startCreation(interaction.user, g);
         await interaction.editReply(r.msg);
         return resetMenu();
@@ -453,20 +431,20 @@ client.on('interactionCreate', async interaction => {
 
       if (choice === 'view') {
         await resetMenu();
-        if (!rec) return interaction.reply({ content: 'ما عندك شخصية. اختر **إنشاء شخصية**.', ephemeral: true });
-        if (rec.status === 'pending') return interaction.reply({ content: 'شخصيتك **قيد المراجعة**، انتظر رد الإدارة.', ephemeral: true });
+        if (!rec) return interaction.reply({ content: 'ما عندك شخصية. اختر **إنشاء شخصية**.', flags: MessageFlags.Ephemeral });
+        if (rec.status === 'pending') return interaction.reply({ content: 'شخصيتك **قيد المراجعة**، انتظر رد الإدارة.', flags: MessageFlags.Ephemeral });
         const file = new AttachmentBuilder(imgPath(g.id, interaction.user.id), { name: 'character.png' });
-        return interaction.reply({ embeds: [charEmbed(rec, '**شخصية مقبولة**')], files: [file], ephemeral: true });
+        return interaction.reply({ embeds: [charEmbed(rec, '**شخصية مقبولة**')], files: [file], flags: MessageFlags.Ephemeral });
       }
 
       if (choice === 'delete') {
         await resetMenu();
-        if (!rec) return interaction.reply({ content: 'ما عندك شخصية عشان تنحذف.', ephemeral: true });
+        if (!rec) return interaction.reply({ content: 'ما عندك شخصية عشان تنحذف.', flags: MessageFlags.Ephemeral });
         const row = new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId('drf_del_yes').setLabel('تأكيد الحذف').setStyle(ButtonStyle.Danger),
           new ButtonBuilder().setCustomId('drf_del_no').setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
         );
-        return interaction.reply({ content: '**متأكد تبي تحذف شخصيتك؟** ما تقدر ترجعها.', components: [row], ephemeral: true });
+        return interaction.reply({ content: '**متأكد تبي تحذف شخصيتك؟** ما تقدر ترجعها.', components: [row], flags: MessageFlags.Ephemeral });
       }
     }
 
@@ -497,7 +475,7 @@ client.on('interactionCreate', async interaction => {
       const settings = db.settings[g.id];
 
       if (!isReviewer(interaction.member, settings))
-        return interaction.reply({ content: 'ما عندك صلاحية المراجعة.', ephemeral: true });
+        return interaction.reply({ content: 'ما عندك صلاحية المراجعة.', flags: MessageFlags.Ephemeral });
 
       const choice = interaction.values[0];
       if (choice === 'reset') return interaction.update({ components: [reviewRow(userId)] });
@@ -544,13 +522,13 @@ client.on('interactionCreate', async interaction => {
       const db = load();
       const settings = db.settings[g.id];
       if (!isReviewer(interaction.member, settings))
-        return interaction.reply({ content: 'ما عندك صلاحية المراجعة.', ephemeral: true });
+        return interaction.reply({ content: 'ما عندك صلاحية المراجعة.', flags: MessageFlags.Ephemeral });
 
       const reason = interaction.fields.getTextInputValue('reason');
       const k = key(g.id, userId);
       const rec = db.chars[k];
       if (!rec || rec.status !== 'pending')
-        return interaction.reply({ content: 'هذا التقديم انتهى أو انحذف.', ephemeral: true });
+        return interaction.reply({ content: 'هذا التقديم انتهى أو انحذف.', flags: MessageFlags.Ephemeral });
 
       delete db.chars[k]; // يقدر يقدم من جديد
       save(db);
@@ -571,7 +549,7 @@ client.on('interactionCreate', async interaction => {
     }
   } catch (err) {
     console.error(err);
-    const payload = { content: 'صار خطأ غير متوقع.', ephemeral: true };
+    const payload = { content: 'صار خطأ غير متوقع.', flags: MessageFlags.Ephemeral };
     if (interaction.deferred || interaction.replied) interaction.followUp(payload).catch(() => {});
     else interaction.reply(payload).catch(() => {});
   }
@@ -580,11 +558,11 @@ client.on('interactionCreate', async interaction => {
 process.on('unhandledRejection', e => console.error('unhandledRejection:', e));
 
 /* ===================== التشغيل ===================== */
-client.once('ready', async () => {
+client.once(Events.ClientReady, async () => {
   console.log(`${client.user.tag} شغال`);
   client.user.setActivity('DRF SYSTEM');
-  setTimeout(autoBackup, 30 * 1000);
-  setInterval(autoBackup, 6 * 60 * 60 * 1000); // كل 6 ساعات
+  setTimeout(autoBackup, 60 * 1000);
+  setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {
     if (process.env.GUILD_ID) {
       const guild = await client.guilds.fetch(process.env.GUILD_ID);
