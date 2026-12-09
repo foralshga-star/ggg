@@ -1,6 +1,7 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const {
   Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder,
   StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, ModalBuilder,
@@ -11,31 +12,14 @@ const {
 /* ===================== الإعدادات ===================== */
 const BRAND = '⟦ 𝐃𝐑𝐅 𝐒𝐘𝐒𝐓𝐄𝐌 ⟧';
 const FOOTER = { text: '⟦ 𝐃𝐑𝐅 𝐒𝐘𝐒𝐓𝐄𝐌 ⟧' };
-const COLOR = 0x8b0000;
+const COLOR = 0x808080; // رصاصي
 const MIN_AGE = 18;
 const BANNED_NAMES = ['دربحه', 'دربحة', 'خاروش', 'كافح']; // زود عليها اللي تبي
 const DM_TIMEOUT = 5 * 60 * 1000;
 
 /* ===================== التخزين ===================== */
-const DATA_DIR = process.env.DATA_DIR || __dirname; // على ريل واي خله مسار الفوليوم مثل /data
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-const DATA_FILE = path.join(DATA_DIR, 'data.json');
-const IMG_DIR = path.join(DATA_DIR, 'images');
-if (!fs.existsSync(IMG_DIR)) fs.mkdirSync(IMG_DIR);
-
-function load() {
-  try {
-    const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    d.settings ||= {}; d.chars ||= {}; d.meta ||= {};
-    return d;
-  } catch { return { settings: {}, chars: {}, meta: {} }; }
-}
-// حفظ آمن: كتابة مؤقتة ثم استبدال (ما يخرب الملف لو انقطع البوت وسط الحفظ)
-function save(d) {
-  const tmp = DATA_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(d, null, 2));
-  fs.renameSync(tmp, DATA_FILE);
-}
+const { DATA_DIR, DATA_FILE, IMG_DIR, load, save, banner, sessions: activeSessions } = require('./store');
+const identity = require('./identity');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
@@ -62,66 +46,72 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('الرتبة اللي تقدر تقبل وترفض').setRequired(true))
     .addRoleOption(o => o.setName('رتبة-المقبولين').setDescription('الرتبة اللي تنعطى للشخصية المقبولة').setRequired(true))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
-].map(c => c.toJSON());
+
+  new SlashCommandBuilder()
+    .setName('نسخة-احتياطية')
+    .setDescription('إرسال نسخة احتياطية لمالك البوت بالخاص (للمالك فقط)'),
+
+  // ملاحظة: ديسكورد ما يسمح بحرف كبير في اسم الأمر، فصار /j بدل /J
+  new SlashCommandBuilder()
+    .setName('j')
+    .setDescription('بدء إنشاء شخصية مباشرة'),
+].concat(identity.commands).map(c => c.toJSON());
 
 /* ===================== واجهات ===================== */
 function panelRow() {
   return new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder()
       .setCustomId('drf_menu')
-      .setPlaceholder('اختر من القائمة')
+      .setPlaceholder('✦ اختر من القائمة ✦')
       .addOptions(
-        { label: 'إنشاء شخصية', value: 'create', description: 'ابدأ تقديم شخصية جديدة' },
-        { label: 'عرض شخصيتي', value: 'view', description: 'شوف بيانات شخصيتك' },
-        { label: 'حذف شخصيتي', value: 'delete', description: 'احذف شخصيتك الحالية' },
-        { label: 'إعادة الاختيار', value: 'reset', description: 'ارجع القائمة لوضعها الأول' },
+        { label: 'إنشاء شخصية', value: 'create', emoji: '🪪', description: 'ابدأ تقديم شخصية جديدة' },
+        { label: 'عرض شخصيتي', value: 'view', emoji: '👤', description: 'شوف بيانات شخصيتك' },
+        { label: 'حذف شخصيتي', value: 'delete', emoji: '🗑️', description: 'احذف شخصيتك الحالية' },
+        { label: 'إعادة الاختيار', value: 'reset', emoji: '🔄', description: 'ارجع القائمة لوضعها الأول' },
       ),
   );
 }
 
-const head = t => `__${t}__`;
-const CARD_HEAD = head('بـطـاقـة شـخـصـيـة دريـفـت تـايـم');
-
-function panelEmbed() {
-  return new EmbedBuilder()
+function panelEmbed(hasBanner) {
+  const e = new EmbedBuilder()
     .setColor(COLOR)
     .setAuthor({ name: BRAND })
+    .setTitle('✦ ──── إنـشـاء شـخـصـيـة دريـفـت تـايـم ──── ✦')
     .setDescription(
       [
-        head('إنـشـاء شـخـصـيـة دريـفـت تـايـم'),
+        '**━━━━━ 『 📜 الـقـوانـيـن أولاً 』 ━━━━━**',
         '',
-        head('الـقـوانـيـن أولاً'),
-        '',
-        '> **الـعـمـر :** `18+`',
-        '> **الاسـم يـجـب أن يـكـون اسـم واقـعـي**',
-        '> **يـمـنـع الأسـمـاء الـمـشـهـورة مـثـل :** `دربحه` • `خاروش` • `كافح`',
-        '> **الـتـقـاط صـورة واضـحـة لـلـوجـه**',
-        '> **كـتـابـة الاسـم الـثـلاثـي**',
+        '> 🔞 **الـعـمـر :** `18+`',
+        '> 🪪 **الاسـم يـجـب أن يـكـون اسـم واقـعـي**',
+        '> 🚫 **يـمـنـع الأسـمـاء الـمـشـهـورة مـثـل :** `دربحه` • `خاروش` • `كافح`',
+        '> 📸 **الـتـقـاط صـورة واضـحـة لـلـوجـه**',
+        '> ✍️ **كـتـابـة الاسـم الـثـلاثـي**',
         '',
         '**━━━━━━━━━━━━━━━━━━━━━━━━━━**',
         '',
-        '**اخـتـر مـن الـقـائـمـة بـالأسـفـل**',
+        '🔽 **اخـتـر مـن الـقـائـمـة بـالأسـفـل**',
       ].join('\n'),
     )
     .setFooter(FOOTER)
     .setTimestamp();
+  if (hasBanner) e.setImage('attachment://banner.png');
+  return e;
 }
 
 function rulesDmEmbed() {
   return new EmbedBuilder()
     .setColor(COLOR)
     .setAuthor({ name: BRAND })
+    .setTitle('✦ تـعـلـيـمـات إنـشـاء الـشـخـصـيـة ✦')
     .setDescription(
       [
-        head('تـعـلـيـمـات إنـشـاء الـشـخـصـيـة'),
-        '',
         'راح أسألك كم سؤال، جاوب على كل سؤال برسالة وحدة هنا بالخاص.',
         '',
-        '> عندك **5 دقايق** لكل سؤال، بعدها تنلغي العملية.',
-        '> اكتب الاسم **ثلاثي** وباسم **واقعي**.',
-        '> العمر **18+**، وتاريخ الميلاد لازم يطابق عمرك.',
-        '> صورة الشخصية في **روبلوكس** لازم تكون **واضحة** ويبين الوجه.',
-        '> اكتب `إلغاء` بأي وقت لإيقاف العملية.',
+        '> ⏳ عندك **5 دقايق** لكل سؤال، بعدها تنلغي العملية.',
+        '> ✍️ اكتب الاسم **ثلاثي** وباسم **واقعي**.',
+        '> 🔞 العمر **18+**، وتاريخ الميلاد لازم يطابق عمرك.',
+        '> 📸 صورة الشخصية في **روبلوكس** لازم تكون **واضحة** ويبين الوجه.',
+        '> ❌ اكتب `إلغاء` بأي وقت لإيقاف العملية.',
       ].join('\n'),
     )
     .setFooter(FOOTER);
@@ -131,7 +121,8 @@ function questionEmbed(step, total, title, body) {
   return new EmbedBuilder()
     .setColor(COLOR)
     .setAuthor({ name: BRAND })
-    .setDescription(`${head(title)}\n\n${body}`)
+    .setTitle(`✦ ${title} ✦`)
+    .setDescription(body)
     .setFooter({ text: `⟦ 𝐃𝐑𝐅 𝐒𝐘𝐒𝐓𝐄𝐌 ⟧ • سؤال ${step}/${total}` });
 }
 
@@ -139,20 +130,20 @@ function charEmbed(rec, statusText) {
   const e = new EmbedBuilder()
     .setColor(COLOR)
     .setAuthor({ name: BRAND })
-    .setDescription(CARD_HEAD)
+    .setTitle('✦ بـطـاقـة شـخـصـيـة دريـفـت تـايـم ✦')
     .addFields(
-      { name: 'الاسم الثلاثي', value: rec.name, inline: true },
-      { name: 'العمر', value: String(rec.age), inline: true },
-      { name: 'تاريخ الميلاد', value: rec.birth, inline: true },
-      { name: 'الطموح', value: rec.ambition },
-      { name: 'مكان الولادة', value: rec.birthplace, inline: true },
-      { name: 'اسم روبلوكس', value: rec.roblox, inline: true },
-      { name: 'صاحب الحساب', value: `<@${rec.userId}>`, inline: true },
+      { name: '🪪 الاسم الثلاثي', value: rec.name, inline: true },
+      { name: '🔞 العمر', value: String(rec.age), inline: true },
+      { name: '🎂 تاريخ الميلاد', value: rec.birth, inline: true },
+      { name: '🎯 الطموح', value: rec.ambition },
+      { name: '📍 مكان الولادة', value: rec.birthplace, inline: true },
+      { name: '🎮 اسم روبلوكس', value: rec.roblox, inline: true },
+      { name: '👤 صاحب الحساب', value: `<@${rec.userId}>`, inline: true },
     )
     .setImage('attachment://character.png')
     .setFooter(FOOTER)
     .setTimestamp();
-  if (statusText) e.setDescription(`${CARD_HEAD}\n\n${statusText}`);
+  if (statusText) e.setDescription(statusText);
   return e;
 }
 
@@ -160,11 +151,11 @@ function reviewRow(userId) {
   return new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder()
       .setCustomId(`drf_review:${userId}`)
-      .setPlaceholder('اختر القرار')
+      .setPlaceholder('✦ اختر القرار ✦')
       .addOptions(
-        { label: 'قبول الشخصية', value: 'accept', emoji: '' },
-        { label: 'رفض الشخصية', value: 'reject', emoji: '' },
-        { label: 'إعادة الاختيار', value: 'reset', emoji: '' },
+        { label: 'قبول الشخصية', value: 'accept', emoji: '✅' },
+        { label: 'رفض الشخصية', value: 'reject', emoji: '❌' },
+        { label: 'إعادة الاختيار', value: 'reset', emoji: '🔄' },
       ),
   );
 }
@@ -198,6 +189,8 @@ function isReviewer(member, settings) {
 }
 
 /* ===================== النسخ الاحتياطي (يوصل مالك البوت بالخاص) ===================== */
+let lastBackupHash = '';
+
 async function getOwner() {
   await client.application.fetch();
   const o = client.application.owner;
@@ -213,51 +206,50 @@ async function sendBackup(user, reason) {
   const dm = await user.createDM();
   for (let i = 0; i < files.length; i += 10) {
     await dm.send({
-      content: i === 0 ? `**نسخة احتياطية DRF SYSTEM** (${reason}) - ${files.length - 1} صورة` : undefined,
+      content: i === 0 ? `📦 **نسخة احتياطية DRF SYSTEM** (${reason}) — ${files.length - 1} صورة` : undefined,
       files: files.slice(i, i + 10),
     });
   }
   return true;
 }
 
-// نسخة تلقائية كل 3 أيام لمالك البوت (وقت آخر نسخة ينحفظ بالملف عشان إعادة التشغيل ما تكررها)
-const BACKUP_INTERVAL = 3 * 24 * 60 * 60 * 1000;
+// نسخة تلقائية كل 6 ساعات، وترسل فقط إذا صار تغيير
 async function autoBackup() {
   try {
     if (!fs.existsSync(DATA_FILE)) return;
-    const db = load();
-    if (Date.now() - (db.meta.lastBackup || 0) < BACKUP_INTERVAL) return;
+    const hash = crypto.createHash('md5').update(fs.readFileSync(DATA_FILE)).digest('hex');
+    if (hash === lastBackupHash) return;
     const owner = await getOwner();
     if (!owner) return;
-    if (await sendBackup(owner, 'تلقائية')) {
-      const fresh = load();
-      fresh.meta.lastBackup = Date.now();
-      save(fresh);
-    }
+    if (await sendBackup(owner, 'تلقائية')) lastBackupHash = hash;
   } catch (e) { console.error('فشل النسخ الاحتياطي', e); }
 }
 
-const activeSessions = new Set();
 
 /* ===================== جلسة الخاص ===================== */
 async function startCreation(user, guild) {
   const db = load();
   const settings = db.settings[guild.id];
-  if (!settings?.reviewChannel) return { ok: false, msg: 'لسه ما انحدد روم القبول والرفض. كلم الإدارة.' };
-  if (db.chars[key(guild.id, user.id)]) return { ok: false, msg: 'عندك شخصية موجودة (أو قيد المراجعة). احذفها أول إذا تبي تسوي جديدة.' };
-  if (activeSessions.has(user.id)) return { ok: false, msg: 'عندك عملية إنشاء شغالة بالخاص، كملها أول.' };
+  if (!settings?.reviewChannel) return { ok: false, msg: '⚠️ لسه ما انحدد روم القبول والرفض. كلم الإدارة.' };
+  if (db.chars[key(guild.id, user.id)]) return { ok: false, msg: '⚠️ عندك شخصية موجودة (أو قيد المراجعة). احذفها أول إذا تبي تسوي جديدة.' };
+  if (activeSessions.has(user.id)) return { ok: false, msg: '⚠️ عندك عملية إنشاء شغالة بالخاص، كملها أول.' };
 
   let dm;
   try {
     dm = await user.createDM();
     await dm.send({ embeds: [rulesDmEmbed()] });
   } catch {
-    return { ok: false, msg: 'ما قدرت أرسل لك بالخاص. افتح الرسائل الخاصة من إعدادات الخصوصية وجرب مرة ثانية.' };
+    return { ok: false, msg: '❌ ما قدرت أرسل لك بالخاص. افتح الرسائل الخاصة من إعدادات الخصوصية وجرب مرة ثانية.' };
   }
 
   activeSessions.add(user.id);
-  runQuestions(user, guild, dm).finally(() => activeSessions.delete(user.id));
-  return { ok: true, msg: 'تم إرسال الأسئلة لك بالخاص، شيك على رسائلك.' };
+  runQuestions(user, guild, dm)
+    .catch(async e => {
+      console.error('خطأ في إنشاء الشخصية:', e);
+      await dm.send('❌ صار خطأ أثناء إرسال تقديمك لروم المراجعة (غالباً البوت ما عنده صلاحية بالروم). كلم الإدارة.').catch(() => {});
+    })
+    .finally(() => activeSessions.delete(user.id));
+  return { ok: true, msg: '✅ تم إرسال الأسئلة لك بالخاص، شيك على رسائلك.' };
 }
 
 async function ask(dm, user, step, total, title, body, validate, wantsImage = false) {
@@ -267,16 +259,16 @@ async function ask(dm, user, step, total, title, body, validate, wantsImage = fa
     try {
       collected = await dm.awaitMessages({ filter: m => m.author.id === user.id, max: 1, time: DM_TIMEOUT, errors: ['time'] });
     } catch {
-      await dm.send('انتهى الوقت وانلغت العملية. ارجع اختر **إنشاء شخصية** من القائمة.');
+      await dm.send('⏰ انتهى الوقت وانلغت العملية. ارجع اختر **إنشاء شخصية** من القائمة.');
       return null;
     }
     const msg = collected.first();
     if (msg.content.trim() === 'إلغاء' || msg.content.trim().toLowerCase() === 'cancel') {
-      await dm.send('تم إلغاء العملية.');
+      await dm.send('❌ تم إلغاء العملية.');
       return null;
     }
     const result = wantsImage ? validate(msg) : validate(msg.content.trim());
-    if (result.error) { await dm.send(`${result.error}`); continue; }
+    if (result.error) { await dm.send(`⚠️ ${result.error}`); continue; }
     return result.value;
   }
 }
@@ -329,76 +321,71 @@ async function runQuestions(user, guild, dm) {
   }, true);
   if (!imageUrl) return;
 
-  // التعهد
-  const pledgeRow = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('pledge_yes').setLabel('أتعهد').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('pledge_no').setLabel('لا').setStyle(ButtonStyle.Danger),
-  );
+  // التعهد (سلكت مينو)
   const pledgeMsg = await dm.send({
-    embeds: [questionEmbed(8, T, 'التعهد', '**هل تتعهد بالله بعدم تخريب السلكت مينو؟**')],
-    components: [pledgeRow],
+    embeds: [questionEmbed(8, T, 'التعهد', '🤲 **هل تتعهد بعدم تخريب؟**')],
+    components: [new ActionRowBuilder().addComponents(
+      new StringSelectMenuBuilder()
+        .setCustomId('pledge')
+        .setPlaceholder('✦ اختر ✦')
+        .addOptions(
+          { label: 'نعم، أتعهد', value: 'yes', emoji: '✅' },
+          { label: 'لا', value: 'no', emoji: '❌' },
+        ),
+    )],
   });
-  let btn;
+  let sel;
   try {
-    btn = await pledgeMsg.awaitMessageComponent({ filter: i => i.user.id === user.id, time: DM_TIMEOUT });
+    sel = await pledgeMsg.awaitMessageComponent({ filter: i => i.user.id === user.id, time: DM_TIMEOUT });
   } catch {
     await pledgeMsg.edit({ components: [] }).catch(() => {});
-    await dm.send('انتهى الوقت وانلغت العملية.');
+    await dm.send('⏰ انتهى الوقت وانلغت العملية.');
     return;
   }
-  if (btn.customId === 'pledge_no') {
-    await btn.update({ components: [] });
-    await dm.send('ما تعهدت، انلغت العملية.');
+  await sel.update({ components: [] });
+  if (sel.values[0] === 'no') {
+    await dm.send('❌ ما تعهدت، انلغت العملية.');
     return;
   }
-  await btn.update({ components: [] });
 
-  // تنزيل الصورة وحفظها محلياً (روابط ديسكورد تنتهي)
-  try {
-    const res = await fetch(imageUrl);
-    fs.writeFileSync(imgPath(guild.id, user.id), Buffer.from(await res.arrayBuffer()));
-  } catch {
-    await dm.send('صار خطأ بحفظ الصورة، جرب مرة ثانية.');
-    return;
-  }
+  // حفظ الصورة محلياً (روابط ديسكورد تنتهي)
+  const res = await fetch(imageUrl);
+  if (!res.ok) throw new Error('فشل تنزيل الصورة');
+  fs.writeFileSync(imgPath(guild.id, user.id), Buffer.from(await res.arrayBuffer()));
 
   const db = load();
   const settings = db.settings[guild.id];
-  const channel = await guild.channels.fetch(settings.reviewChannel).catch(() => null);
-  if (!channel) {
-    await dm.send('روم المراجعة غير موجود، كلم الإدارة.');
-    return;
-  }
+  const channel = await guild.channels.fetch(settings.reviewChannel);
 
+  // التقديم: إمبيد + سلكت مينو (قبول / رفض / إعادة اختيار) وبس
   const rec = { userId: user.id, guildId: guild.id, name, age, birth, ambition, birthplace, roblox, status: 'pending', reviewMessageId: null };
-  const file = new AttachmentBuilder(imgPath(guild.id, user.id), { name: 'character.png' });
   const sent = await channel.send({
-    content: settings.reviewerRole ? `<@&${settings.reviewerRole}>` : undefined,
-    embeds: [charEmbed(rec, '**تقديم جديد بانتظار المراجعة**')],
-    files: [file],
+    embeds: [charEmbed(rec)],
+    files: [new AttachmentBuilder(imgPath(guild.id, user.id), { name: 'character.png' })],
     components: [reviewRow(user.id)],
-    allowedMentions: { roles: settings.reviewerRole ? [settings.reviewerRole] : [] },
   });
   rec.reviewMessageId = sent.id;
-  db.chars[key(guild.id, user.id)] = rec;
-  save(db);
-
-  await dm.send({
-    embeds: [new EmbedBuilder().setColor(0x2ecc71).setAuthor({ name: BRAND })
-      .setDescription(`${head('تـم إرسـال تـقـديـمـك')}\n\nتقديمك وصل للإدارة وراح يوصلك رد بالخاص عند القبول أو الرفض.`)
-      .setFooter(FOOTER)],
-  });
+  const fresh = load();
+  fresh.chars[key(guild.id, user.id)] = rec;
+  save(fresh);
 }
 
 /* ===================== التفاعلات ===================== */
 client.on('interactionCreate', async interaction => {
   try {
+    if (await identity.handle(interaction, client)) return;
+
     /* ---- أوامر سلاش ---- */
     if (interaction.isChatInputCommand()) {
       if (interaction.commandName === 'panel') {
         const ch = interaction.options.getChannel('الروم') || interaction.channel;
-        await ch.send({ embeds: [panelEmbed()], components: [panelRow()] });
-        return interaction.reply({ content: `تم إرسال البنل في ${ch}`, ephemeral: true });
+        const bn = banner('banner-character.png');
+        await ch.send({
+          embeds: [panelEmbed(!!bn)],
+          components: [panelRow()],
+          files: bn ? [new AttachmentBuilder(bn, { name: 'banner.png' })] : [],
+        });
+        return interaction.reply({ content: `✅ تم إرسال البنل في ${ch}`, ephemeral: true });
       }
 
       if (interaction.commandName === 'تحديد-روم-القبول') {
@@ -410,10 +397,30 @@ client.on('interactionCreate', async interaction => {
         save(db);
         return interaction.reply({
           embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
-            .setDescription(`${head('تـم الـحـفـظ')}\n\nروم التقديمات: ${ch}\nرتبة المراجعين: ${reviewerRole}\nرتبة المقبولين: ${acceptedRole}`)
+            .setTitle('✦ تـم الـحـفـظ ✦')
+            .setDescription(`📥 روم التقديمات: ${ch}\n🛡️ رتبة المراجعين: ${reviewerRole}\n🏅 رتبة المقبولين: ${acceptedRole}`)
             .setFooter(FOOTER)],
           ephemeral: true,
         });
+      }
+
+      if (interaction.commandName === 'نسخة-احتياطية') {
+        await interaction.deferReply({ ephemeral: true });
+        const owner = await getOwner().catch(() => null);
+        if (!owner || interaction.user.id !== owner.id)
+          return interaction.editReply('⛔ هذا الأمر لمالك البوت فقط.');
+        try {
+          const ok = await sendBackup(owner, 'يدوية');
+          return interaction.editReply(ok ? '✅ تم إرسال النسخة الاحتياطية لك بالخاص.' : '⚠️ ما فيه بيانات محفوظة للحين.');
+        } catch {
+          return interaction.editReply('❌ ما قدرت أرسل لك بالخاص، افتح رسائلك الخاصة وجرب مرة ثانية.');
+        }
+      }
+
+      if (interaction.commandName === 'j') {
+        await interaction.deferReply({ ephemeral: true });
+        const r = await startCreation(interaction.user, interaction.guild);
+        return interaction.editReply(r.msg);
       }
     }
 
@@ -428,7 +435,7 @@ client.on('interactionCreate', async interaction => {
       const resetMenu = () => interaction.message.edit({ components: [panelRow()] }).catch(() => {});
 
       if (choice === 'reset') {
-        await interaction.reply({ content: 'تم إعادة الاختيار.', ephemeral: true });
+        await interaction.reply({ content: '🔄 تم إعادة الاختيار.', ephemeral: true });
         return resetMenu();
       }
 
@@ -441,31 +448,31 @@ client.on('interactionCreate', async interaction => {
 
       if (choice === 'view') {
         await resetMenu();
-        if (!rec) return interaction.reply({ content: 'ما عندك شخصية. اختر **إنشاء شخصية**.', ephemeral: true });
-        if (rec.status === 'pending') return interaction.reply({ content: 'شخصيتك **قيد المراجعة**، انتظر رد الإدارة.', ephemeral: true });
+        if (!rec) return interaction.reply({ content: '⚠️ ما عندك شخصية. اختر **إنشاء شخصية**.', ephemeral: true });
+        if (rec.status === 'pending') return interaction.reply({ content: '⏳ شخصيتك **قيد المراجعة**، انتظر رد الإدارة.', ephemeral: true });
         const file = new AttachmentBuilder(imgPath(g.id, interaction.user.id), { name: 'character.png' });
-        return interaction.reply({ embeds: [charEmbed(rec, '**شخصية مقبولة**')], files: [file], ephemeral: true });
+        return interaction.reply({ embeds: [charEmbed(rec, '✅ **شخصية مقبولة**')], files: [file], ephemeral: true });
       }
 
       if (choice === 'delete') {
         await resetMenu();
-        if (!rec) return interaction.reply({ content: 'ما عندك شخصية عشان تنحذف.', ephemeral: true });
+        if (!rec) return interaction.reply({ content: '⚠️ ما عندك شخصية عشان تنحذف.', ephemeral: true });
         const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId('drf_del_yes').setLabel('تأكيد الحذف').setStyle(ButtonStyle.Danger),
-          new ButtonBuilder().setCustomId('drf_del_no').setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder().setCustomId('drf_del_yes').setLabel('تأكيد الحذف').setEmoji('🗑️').setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId('drf_del_no').setLabel('إلغاء').setEmoji('↩️').setStyle(ButtonStyle.Secondary),
         );
-        return interaction.reply({ content: '**متأكد تبي تحذف شخصيتك؟** ما تقدر ترجعها.', components: [row], ephemeral: true });
+        return interaction.reply({ content: '⚠️ **متأكد تبي تحذف شخصيتك؟** ما تقدر ترجعها.', components: [row], ephemeral: true });
       }
     }
 
     /* ---- تأكيد الحذف ---- */
     if (interaction.isButton() && (interaction.customId === 'drf_del_yes' || interaction.customId === 'drf_del_no')) {
-      if (interaction.customId === 'drf_del_no') return interaction.update({ content: 'تم الإلغاء.', components: [] });
+      if (interaction.customId === 'drf_del_no') return interaction.update({ content: '↩️ تم الإلغاء.', components: [] });
       const g = interaction.guild;
       const db = load();
       const k = key(g.id, interaction.user.id);
       const rec = db.chars[k];
-      if (!rec) return interaction.update({ content: 'ما عندك شخصية.', components: [] });
+      if (!rec) return interaction.update({ content: '⚠️ ما عندك شخصية.', components: [] });
       const settings = db.settings[g.id];
       delete db.chars[k];
       save(db);
@@ -474,7 +481,7 @@ client.on('interactionCreate', async interaction => {
         const m = await g.members.fetch(interaction.user.id).catch(() => null);
         await m?.roles.remove(settings.acceptedRole).catch(() => {});
       }
-      return interaction.update({ content: 'تم حذف شخصيتك.', components: [] });
+      return interaction.update({ content: '🗑️ تم حذف شخصيتك.', components: [] });
     }
 
     /* ---- قائمة المراجعة (قبول / رفض) ---- */
@@ -485,14 +492,14 @@ client.on('interactionCreate', async interaction => {
       const settings = db.settings[g.id];
 
       if (!isReviewer(interaction.member, settings))
-        return interaction.reply({ content: 'ما عندك صلاحية المراجعة.', ephemeral: true });
+        return interaction.reply({ content: '⛔ ما عندك صلاحية المراجعة.', ephemeral: true });
 
       const choice = interaction.values[0];
       if (choice === 'reset') return interaction.update({ components: [reviewRow(userId)] });
 
       const rec = db.chars[key(g.id, userId)];
       if (!rec || rec.status !== 'pending')
-        return interaction.update({ content: 'هذا التقديم انتهى أو انحذف.', components: [] });
+        return interaction.update({ content: '⚠️ هذا التقديم انتهى أو انحذف.', components: [] });
 
       if (choice === 'accept') {
         rec.status = 'accepted';
@@ -501,13 +508,14 @@ client.on('interactionCreate', async interaction => {
         if (member && settings.acceptedRole) await member.roles.add(settings.acceptedRole).catch(() => {});
         const user = await client.users.fetch(userId).catch(() => null);
         await user?.send({
-          embeds: [new EmbedBuilder().setColor(0x2ecc71).setAuthor({ name: BRAND })
-            .setDescription(`${head('تـم قـبـول شـخـصـيـتـك')}\n\n**تم قبول شخصيتك!**\nتقدر تشوف تقديمك من خيار **عرض شخصيتي** في القائمة.`)
+          embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
+            .setTitle('✦ تـم قـبـول شـخـصـيـتـك ✦')
+            .setDescription('✅ **تم قبول شخصيتك!**\nتقدر تشوف تقديمك من خيار **عرض شخصيتي** في القائمة.')
             .setFooter(FOOTER)],
         }).catch(() => {});
         return interaction.update({
           content: '',
-          embeds: [charEmbed(rec, `**تم القبول** بواسطة ${interaction.user}`).setColor(0x2ecc71)],
+          embeds: [charEmbed(rec, `✅ **تم القبول** بواسطة ${interaction.user}`).setColor(COLOR)],
           components: [],
         });
       }
@@ -531,13 +539,13 @@ client.on('interactionCreate', async interaction => {
       const db = load();
       const settings = db.settings[g.id];
       if (!isReviewer(interaction.member, settings))
-        return interaction.reply({ content: 'ما عندك صلاحية المراجعة.', ephemeral: true });
+        return interaction.reply({ content: '⛔ ما عندك صلاحية المراجعة.', ephemeral: true });
 
       const reason = interaction.fields.getTextInputValue('reason');
       const k = key(g.id, userId);
       const rec = db.chars[k];
       if (!rec || rec.status !== 'pending')
-        return interaction.reply({ content: 'هذا التقديم انتهى أو انحذف.', ephemeral: true });
+        return interaction.reply({ content: '⚠️ هذا التقديم انتهى أو انحذف.', ephemeral: true });
 
       delete db.chars[k]; // يقدر يقدم من جديد
       save(db);
@@ -545,30 +553,33 @@ client.on('interactionCreate', async interaction => {
 
       const user = await client.users.fetch(userId).catch(() => null);
       await user?.send({
-        embeds: [new EmbedBuilder().setColor(0xe74c3c).setAuthor({ name: BRAND })
-          .setDescription(`${head('تـم رفـض شـخـصـيـتـك')}\n\n**تم رفض شخصيتك.**\n\n**السبب:**\n> ${reason}\n\nتقدر تقدم من جديد من خيار **إنشاء شخصية**.`)
+        embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
+          .setTitle('✦ تـم رفـض شـخـصـيـتـك ✦')
+          .setDescription(`❌ **تم رفض شخصيتك.**\n\n📝 **السبب:**\n> ${reason}\n\nتقدر تقدم من جديد من خيار **إنشاء شخصية**.`)
           .setFooter(FOOTER)],
       }).catch(() => {});
 
       const embed = EmbedBuilder.from(interaction.message.embeds[0])
-        .setColor(0xe74c3c)
-        .setDescription(`${CARD_HEAD}\n\n**تم الرفض** بواسطة ${interaction.user}\n**السبب:** ${reason}`);
+        .setColor(COLOR)
+        .setDescription(`❌ **تم الرفض** بواسطة ${interaction.user}\n📝 **السبب:** ${reason}`);
       return interaction.update({ embeds: [embed], components: [] });
     }
   } catch (err) {
     console.error(err);
-    const payload = { content: 'صار خطأ غير متوقع.', ephemeral: true };
+    const payload = { content: '❌ صار خطأ غير متوقع.', ephemeral: true };
     if (interaction.deferred || interaction.replied) interaction.followUp(payload).catch(() => {});
     else interaction.reply(payload).catch(() => {});
   }
 });
 
+process.on('unhandledRejection', e => console.error('unhandledRejection:', e));
+
 /* ===================== التشغيل ===================== */
 client.once('ready', async () => {
-  console.log(`${client.user.tag} شغال`);
+  console.log(`✅ ${client.user.tag} شغال`);
   client.user.setActivity('DRF SYSTEM');
   setTimeout(autoBackup, 30 * 1000);
-  setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة، وينرسل كل 3 أيام
+  setInterval(autoBackup, 6 * 60 * 60 * 1000); // كل 6 ساعات
   try {
     if (process.env.GUILD_ID) {
       const guild = await client.guilds.fetch(process.env.GUILD_ID);

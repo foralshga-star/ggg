@@ -1,0 +1,465 @@
+// نظام الهويات - مملكة دريفت تايم
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const {
+  EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle,
+  AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType,
+} = require('discord.js');
+const { load, save, IMG_DIR, banner, sessions } = require('./store');
+const { renderIdCard } = require('./card');
+
+const COLOR = 0x808080; // رصاصي
+const BRAND = '⟦ 𝐃𝐑𝐅 𝐒𝐘𝐒𝐓𝐄𝐌 ⟧';
+const FOOTER = { text: '⟦ 𝐃𝐑𝐅 𝐒𝐘𝐒𝐓𝐄𝐌 ⟧' };
+const MIN_AGE = 18; // غيّره لو تبي حد أدنى ثاني
+const DM_TIMEOUT = 5 * 60 * 1000;
+const BLOODS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+
+const k = (g, u) => `${g}:${u}`;
+const facePath = (g, u) => path.join(IMG_DIR, `id_face_${g}_${u}.png`);
+const cardPath = (g, u) => path.join(IMG_DIR, `id_card_${g}_${u}.png`);
+
+/* ===================== الأوامر ===================== */
+const commands = [
+  new SlashCommandBuilder()
+    .setName('نظام-انشاء-هوية')
+    .setDescription('إرسال بنل نظام الهويات في الروم')
+    .addChannelOption(o => o.setName('الروم').setDescription('الروم اللي يرسل فيه البنل (اختياري)')
+      .addChannelTypes(ChannelType.GuildText))
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+  new SlashCommandBuilder()
+    .setName('تحديد-رتبة-قبول-الهويات')
+    .setDescription('تحديد الرتبة اللي تقدر تقبل وترفض الهويات')
+    .addRoleOption(o => o.setName('الرتبة').setDescription('رتبة المراجعين').setRequired(true))
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+  new SlashCommandBuilder()
+    .setName('تحديد-روم-الهويات')
+    .setDescription('تحديد الروم اللي تنرسل فيه تقديمات الهويات')
+    .addChannelOption(o => o.setName('الروم').setDescription('روم التقديمات').setRequired(true)
+      .addChannelTypes(ChannelType.GuildText))
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+];
+
+/* ===================== واجهات ===================== */
+function panelRow() {
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId('id_menu')
+      .setPlaceholder('✦ اختر من القائمة ✦')
+      .addOptions(
+        { label: 'إنشاء هوية', value: 'create', emoji: '🪪', description: 'قدّم على هوية مملكة دريفت تايم' },
+        { label: 'عرض هويتي', value: 'view', emoji: '👤', description: 'شوف بطاقة هويتك' },
+        { label: 'حذف هويتي', value: 'delete', emoji: '🗑️', description: 'احذف هويتك الحالية' },
+        { label: 'إعادة الاختيار', value: 'reset', emoji: '🔄', description: 'ارجع القائمة لوضعها الأول' },
+      ),
+  );
+}
+
+function panelEmbed(hasBanner) {
+  const e = new EmbedBuilder()
+    .setColor(COLOR)
+    .setAuthor({ name: BRAND })
+    .setTitle('✦ ━━━ مـمـلـكـة دريـفـت تـايـم ━━━ ✦')
+    .setDescription(
+      [
+        '**『 🏛️ نـظـام الـهـويـات | 𝐃𝐑𝐈𝐅𝐓 𝐓𝐈𝐌𝐄 』**',
+        '',
+        '━━━━━━━━━━━━━━━━━━━━━━━━━━',
+        '',
+        '> 🪪 **إنـشـاء هـويـة** ← قدّم على هويتك الرسمية',
+        '> 👤 **عـرض هـويـتـي** ← شوف بطاقتك',
+        '> 🗑️ **حـذف هـويـتـي** ← احذف هويتك الحالية',
+        '> 🔄 **إعـادة الاخـتـيـار** ← رجّع القائمة',
+        '',
+        '━━━━━━━━━━━━━━━━━━━━━━━━━━',
+        '',
+        '🔽 **اخـتـر مـن الـقـائـمـة بـالأسـفـل**',
+      ].join('\n'),
+    )
+    .setFooter(FOOTER)
+    .setTimestamp();
+  if (hasBanner) e.setImage('attachment://banner.png');
+  return e;
+}
+
+function reviewRow(userId) {
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`id_review:${userId}`)
+      .setPlaceholder('✦ اختر القرار ✦')
+      .addOptions(
+        { label: 'قبول', value: 'accept', emoji: '✅' },
+        { label: 'رفض', value: 'reject', emoji: '❌' },
+        { label: 'إعادة الاختيار', value: 'reset', emoji: '🔄' },
+      ),
+  );
+}
+
+function appEmbed(rec, statusText) {
+  const e = new EmbedBuilder()
+    .setColor(COLOR)
+    .setAuthor({ name: BRAND })
+    .setTitle('✦ تـقـديـم هـويـة جـديـد ✦')
+    .addFields(
+      { name: '🪪 الاسم الثلاثي', value: rec.name, inline: true },
+      { name: '🔞 العمر', value: String(rec.age), inline: true },
+      { name: '🎂 تاريخ الميلاد', value: rec.birth, inline: true },
+      { name: '📍 مكان الميلاد', value: rec.birthplace, inline: true },
+      { name: '🩸 فصيلة الدم', value: rec.blood, inline: true },
+      { name: '👤 المتقدم', value: `<@${rec.userId}>`, inline: true },
+    )
+    .setImage('attachment://face.png')
+    .setFooter(FOOTER)
+    .setTimestamp();
+  if (statusText) e.setDescription(statusText);
+  return e;
+}
+
+function cardEmbed(title, text) {
+  return new EmbedBuilder()
+    .setColor(COLOR)
+    .setAuthor({ name: BRAND })
+    .setTitle(title)
+    .setDescription(text)
+    .setImage('attachment://id.png')
+    .setFooter(FOOTER);
+}
+
+function qEmbed(step, total, title, body) {
+  return new EmbedBuilder()
+    .setColor(COLOR)
+    .setAuthor({ name: BRAND })
+    .setTitle(`✦ ${title} ✦`)
+    .setDescription(body)
+    .setFooter({ text: `⟦ 𝐃𝐑𝐅 𝐒𝐘𝐒𝐓𝐄𝐌 ⟧ • سؤال ${step}/${total}` });
+}
+
+/* ===================== أدوات ===================== */
+const normalizeDigits = s => s.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d));
+function parseBirth(input) {
+  const m = normalizeDigits(input.trim()).match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  if (!m) return null;
+  const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d || dt > new Date()) return null;
+  return { d, mo, y, text: `${d}/${mo}/${y}` };
+}
+function calcAge({ d, mo, y }) {
+  const n = new Date();
+  let a = n.getFullYear() - y;
+  if (n.getMonth() + 1 < mo || (n.getMonth() + 1 === mo && n.getDate() < d)) a--;
+  return a;
+}
+function genIdNumber(db) {
+  const used = new Set(Object.values(db.ids).map(r => r.idNumber));
+  let n;
+  do { n = String(crypto.randomInt(1000000000, 9999999999)); } while (used.has(n));
+  return n;
+}
+function isReviewer(member, st) {
+  return member.permissions.has(PermissionFlagsBits.Administrator)
+    || (st?.reviewerRole && member.roles.cache.has(st.reviewerRole));
+}
+async function cardFile(rec) {
+  const p = cardPath(rec.guildId, rec.userId);
+  if (!fs.existsSync(p)) {
+    const face = fs.existsSync(facePath(rec.guildId, rec.userId)) ? fs.readFileSync(facePath(rec.guildId, rec.userId)) : null;
+    fs.writeFileSync(p, renderIdCard(rec, face));
+  }
+  return new AttachmentBuilder(p, { name: 'id.png' });
+}
+
+/* ===================== جلسة الخاص ===================== */
+async function startCreation(user, guild) {
+  const db = load();
+  const st = db.idSettings[guild.id];
+  if (!st?.reviewChannel) return { ok: false, msg: '⚠️ لسه ما انحدد روم الهويات. كلم الإدارة.' };
+  if (db.ids[k(guild.id, user.id)]) return { ok: false, msg: '⚠️ عندك هوية موجودة (أو قيد المراجعة). احذفها أول إذا تبي تسوي جديدة.' };
+  if (sessions.has(user.id)) return { ok: false, msg: '⚠️ عندك عملية إنشاء شغالة بالخاص، كملها أول.' };
+
+  let dm;
+  try {
+    dm = await user.createDM();
+    await dm.send({
+      embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
+        .setTitle('✦ إنـشـاء هـويـة ✦')
+        .setDescription([
+          'راح أسألك كم سؤال، جاوب على كل سؤال برسالة وحدة هنا بالخاص.',
+          '',
+          '> ⏳ عندك **5 دقايق** لكل سؤال.',
+          '> ✍️ اكتب الاسم **ثلاثي**.',
+          `> 🔞 العمر **${MIN_AGE}+** وتاريخ الميلاد لازم يطابق عمرك.`,
+          '> 📸 صورة **الوجه** لازم تكون **واضحة**.',
+          '> ❌ اكتب `إلغاء` بأي وقت لإيقاف العملية.',
+        ].join('\n'))
+        .setFooter(FOOTER)],
+    });
+  } catch {
+    return { ok: false, msg: '❌ ما قدرت أرسل لك بالخاص. افتح الرسائل الخاصة من إعدادات الخصوصية وجرب مرة ثانية.' };
+  }
+
+  sessions.add(user.id);
+  runQuestions(user, guild, dm)
+    .catch(async e => {
+      console.error('خطأ في إنشاء الهوية:', e);
+      await dm.send('❌ صار خطأ أثناء إرسال تقديمك لروم الهويات (غالباً البوت ما عنده صلاحية بالروم). كلم الإدارة.').catch(() => {});
+    })
+    .finally(() => sessions.delete(user.id));
+  return { ok: true, msg: '✅ تم إرسال الأسئلة لك بالخاص، شيك على رسائلك.' };
+}
+
+async function ask(dm, user, step, total, title, body, validate, wantsMsg = false) {
+  while (true) {
+    await dm.send({ embeds: [qEmbed(step, total, title, body)] });
+    let collected;
+    try {
+      collected = await dm.awaitMessages({ filter: m => m.author.id === user.id, max: 1, time: DM_TIMEOUT, errors: ['time'] });
+    } catch {
+      await dm.send('⏰ انتهى الوقت وانلغت العملية. ارجع اختر **إنشاء هوية** من القائمة.');
+      return null;
+    }
+    const msg = collected.first();
+    if (msg.content.trim() === 'إلغاء' || msg.content.trim().toLowerCase() === 'cancel') {
+      await dm.send('❌ تم إلغاء العملية.');
+      return null;
+    }
+    const r = wantsMsg ? validate(msg) : validate(msg.content.trim());
+    if (r.error) { await dm.send(`⚠️ ${r.error}`); continue; }
+    return r.value;
+  }
+}
+
+async function runQuestions(user, guild, dm) {
+  const T = 6;
+
+  const name = await ask(dm, user, 1, T, 'الاسم الثلاثي', 'اكتب **اسمك الثلاثي**.', t => {
+    const parts = t.split(/\s+/).filter(Boolean);
+    if (parts.length < 3) return { error: 'لازم الاسم يكون **ثلاثي** (ثلاث كلمات).' };
+    if (!parts.every(p => /^[\p{L}'-]{2,}$/u.test(p))) return { error: 'الاسم لازم يكون حروف فقط بدون أرقام أو رموز.' };
+    return { value: parts.join(' ') };
+  });
+  if (!name) return;
+
+  const age = await ask(dm, user, 2, T, 'العمر', `اكتب **عمرك** بالأرقام (${MIN_AGE} أو أكثر).`, t => {
+    const n = Number(normalizeDigits(t));
+    if (!Number.isInteger(n)) return { error: 'اكتب العمر بالأرقام فقط.' };
+    if (n < MIN_AGE) return { error: `العمر لازم يكون ${MIN_AGE} أو أكثر.` };
+    if (n > 80) return { error: 'اكتب عمر منطقي.' };
+    return { value: n };
+  });
+  if (!age) return;
+
+  const birth = await ask(dm, user, 3, T, 'تاريخ الميلاد', 'اكتب **تاريخ ميلادك** بصيغة `يوم/شهر/سنة` مثال: `15/3/2000`\nلازم يطابق عمرك.', t => {
+    const b = parseBirth(t);
+    if (!b) return { error: 'صيغة التاريخ غلط. استخدم `يوم/شهر/سنة` مثال `15/3/2000`.' };
+    if (calcAge(b) !== age) return { error: `تاريخ الميلاد ما يطابق عمرك (${age}). تأكد وكتبه مرة ثانية.` };
+    return { value: b.text };
+  });
+  if (!birth) return;
+
+  const birthplace = await ask(dm, user, 4, T, 'مكان الميلاد', 'اكتب **مكان ميلادك**.', t =>
+    t.length < 2 ? { error: 'اكتب مكان صحيح.' } : t.length > 40 ? { error: 'الحد الأقصى 40 حرف.' } : { value: t });
+  if (!birthplace) return;
+
+  const imageUrl = await ask(dm, user, 5, T, 'صورة الوجه', 'أرسل **صورة لوجهك** واضحة كمرفق.', m => {
+    const a = m.attachments.find(x => x.contentType?.startsWith('image/'));
+    return a ? { value: a.url } : { error: 'لازم ترسل **صورة** كمرفق.' };
+  }, true);
+  if (!imageUrl) return;
+
+  // فصيلة الدم (سلكت مينو)
+  const bloodMsg = await dm.send({
+    embeds: [qEmbed(6, T, 'فصيلة الدم', '🩸 اختر **فصيلة دمك** من القائمة.')],
+    components: [new ActionRowBuilder().addComponents(
+      new StringSelectMenuBuilder().setCustomId('id_blood').setPlaceholder('✦ اختر فصيلة الدم ✦')
+        .addOptions(BLOODS.map(b => ({ label: b, value: b, emoji: '🩸' }))),
+    )],
+  });
+  let sel;
+  try {
+    sel = await bloodMsg.awaitMessageComponent({ filter: i => i.user.id === user.id, time: DM_TIMEOUT });
+  } catch {
+    await bloodMsg.edit({ components: [] }).catch(() => {});
+    await dm.send('⏰ انتهى الوقت وانلغت العملية.');
+    return;
+  }
+  const blood = sel.values[0];
+  await sel.update({ components: [] });
+
+  // حفظ الصورة محلياً (روابط ديسكورد تنتهي)
+  const res = await fetch(imageUrl);
+  if (!res.ok) throw new Error('فشل تنزيل الصورة');
+  const faceBuf = Buffer.from(await res.arrayBuffer());
+  fs.writeFileSync(facePath(guild.id, user.id), faceBuf);
+
+  const db = load();
+  const st = db.idSettings[guild.id];
+  const channel = await guild.channels.fetch(st.reviewChannel);
+
+  const rec = { userId: user.id, guildId: guild.id, name, age, birth, birthplace, blood, status: 'pending' };
+  await channel.send({
+    embeds: [appEmbed(rec)],
+    files: [new AttachmentBuilder(facePath(guild.id, user.id), { name: 'face.png' })],
+    components: [reviewRow(user.id)],
+  });
+
+  const fresh = load(); // نقرأ من جديد عشان ما نكتب فوق تغييرات ثانية
+  fresh.ids[k(guild.id, user.id)] = rec;
+  save(fresh);
+}
+
+/* ===================== التفاعلات ===================== */
+async function handle(interaction, client) {
+  /* ---- أوامر ---- */
+  if (interaction.isChatInputCommand()) {
+    const cmd = interaction.commandName;
+
+    if (cmd === 'نظام-انشاء-هوية') {
+      const ch = interaction.options.getChannel('الروم') || interaction.channel;
+      const bn = banner('banner-identity.png');
+      await ch.send({
+        embeds: [panelEmbed(!!bn)],
+        components: [panelRow()],
+        files: bn ? [new AttachmentBuilder(bn, { name: 'banner.png' })] : [],
+      });
+      await interaction.reply({ content: `✅ تم إرسال البنل في ${ch}`, ephemeral: true });
+      return true;
+    }
+    if (cmd === 'تحديد-رتبة-قبول-الهويات') {
+      const role = interaction.options.getRole('الرتبة');
+      const db = load();
+      db.idSettings[interaction.guild.id] = { ...db.idSettings[interaction.guild.id], reviewerRole: role.id };
+      save(db);
+      await interaction.reply({ content: `✅ تم تحديد ${role} كرتبة قبول ورفض الهويات.`, ephemeral: true });
+      return true;
+    }
+    if (cmd === 'تحديد-روم-الهويات') {
+      const ch = interaction.options.getChannel('الروم');
+      const db = load();
+      db.idSettings[interaction.guild.id] = { ...db.idSettings[interaction.guild.id], reviewChannel: ch.id };
+      save(db);
+      await interaction.reply({ content: `✅ تم تحديد ${ch} كروم تقديمات الهويات.`, ephemeral: true });
+      return true;
+    }
+    return false;
+  }
+
+  /* ---- قائمة البنل ---- */
+  if (interaction.isStringSelectMenu() && interaction.customId === 'id_menu') {
+    const choice = interaction.values[0];
+    const g = interaction.guild;
+    const rec = load().ids[k(g.id, interaction.user.id)];
+    const resetMenu = () => interaction.message.edit({ components: [panelRow()] }).catch(() => {});
+
+    if (choice === 'reset') {
+      await interaction.reply({ content: '🔄 تم إعادة الاختيار.', ephemeral: true });
+      await resetMenu();
+      return true;
+    }
+    if (choice === 'create') {
+      await interaction.deferReply({ ephemeral: true });
+      const r = await startCreation(interaction.user, g);
+      await interaction.editReply(r.msg);
+      await resetMenu();
+      return true;
+    }
+    if (choice === 'view') {
+      await resetMenu();
+      if (!rec) { await interaction.reply({ content: '⚠️ ما عندك هوية. اختر **إنشاء هوية**.', ephemeral: true }); return true; }
+      if (rec.status === 'pending') { await interaction.reply({ content: '⏳ هويتك **قيد المراجعة**، انتظر رد الإدارة.', ephemeral: true }); return true; }
+      await interaction.deferReply({ ephemeral: true });
+      await interaction.editReply({ embeds: [cardEmbed('✦ هـويـتـك ✦', '🪪 **بطاقة هويتك في مملكة دريفت تايم**')], files: [await cardFile(rec)] });
+      return true;
+    }
+    if (choice === 'delete') {
+      await resetMenu();
+      if (!rec) { await interaction.reply({ content: '⚠️ ما عندك هوية عشان تنحذف.', ephemeral: true }); return true; }
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('id_del_yes').setLabel('تأكيد الحذف').setEmoji('🗑️').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('id_del_no').setLabel('إلغاء').setEmoji('↩️').setStyle(ButtonStyle.Secondary),
+      );
+      await interaction.reply({ content: '⚠️ **متأكد تبي تحذف هويتك؟** ما تقدر ترجعها.', components: [row], ephemeral: true });
+      return true;
+    }
+    return true;
+  }
+
+  /* ---- تأكيد الحذف ---- */
+  if (interaction.isButton() && (interaction.customId === 'id_del_yes' || interaction.customId === 'id_del_no')) {
+    if (interaction.customId === 'id_del_no') { await interaction.update({ content: '↩️ تم الإلغاء.', components: [] }); return true; }
+    const g = interaction.guild;
+    const db = load();
+    const kk = k(g.id, interaction.user.id);
+    if (!db.ids[kk]) { await interaction.update({ content: '⚠️ ما عندك هوية.', components: [] }); return true; }
+    delete db.ids[kk];
+    save(db);
+    fs.rmSync(facePath(g.id, interaction.user.id), { force: true });
+    fs.rmSync(cardPath(g.id, interaction.user.id), { force: true });
+    await interaction.update({ content: '🗑️ تم حذف هويتك.', components: [] });
+    return true;
+  }
+
+  /* ---- قائمة المراجعة ---- */
+  if (interaction.isStringSelectMenu() && interaction.customId.startsWith('id_review:')) {
+    const userId = interaction.customId.split(':')[1];
+    const g = interaction.guild;
+    const db = load();
+    const st = db.idSettings[g.id];
+
+    if (!isReviewer(interaction.member, st)) {
+      await interaction.reply({ content: '⛔ ما عندك صلاحية المراجعة.', ephemeral: true });
+      return true;
+    }
+    const choice = interaction.values[0];
+    if (choice === 'reset') { await interaction.update({ components: [reviewRow(userId)] }); return true; }
+
+    const kk = k(g.id, userId);
+    const rec = db.ids[kk];
+    if (!rec || rec.status !== 'pending') {
+      await interaction.update({ components: [] });
+      await interaction.followUp({ content: '⚠️ هذا التقديم انتهى أو انحذف.', ephemeral: true });
+      return true;
+    }
+
+    await interaction.deferUpdate();
+    const user = await client.users.fetch(userId).catch(() => null);
+
+    if (choice === 'accept') {
+      rec.status = 'accepted';
+      rec.idNumber = genIdNumber(db);
+      rec.issuedAt = new Date().toISOString();
+      const faceBuf = fs.existsSync(facePath(g.id, userId)) ? fs.readFileSync(facePath(g.id, userId)) : null;
+      fs.writeFileSync(cardPath(g.id, userId), renderIdCard(rec, faceBuf));
+      save(db);
+
+      await user?.send({
+        embeds: [cardEmbed('✦ تـم قـبـول هـويـتـك ✦', '✅ **تم قبول هويتك في مملكة دريفت تايم.**')],
+        files: [await cardFile(rec)],
+      }).catch(() => {});
+
+      await interaction.editReply({ embeds: [appEmbed(rec, `✅ **تم القبول** بواسطة ${interaction.user}`)], components: [] });
+      return true;
+    }
+
+    if (choice === 'reject') {
+      delete db.ids[kk]; // يقدر يقدم من جديد
+      save(db);
+      fs.rmSync(facePath(g.id, userId), { force: true });
+      await user?.send({
+        embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
+          .setTitle('✦ تـم رفـضـك ✦')
+          .setDescription('❌ **تم رفضك.**')
+          .setFooter(FOOTER)],
+      }).catch(() => {});
+      await interaction.editReply({ embeds: [appEmbed(rec, `❌ **تم الرفض** بواسطة ${interaction.user}`)], components: [] });
+      return true;
+    }
+  }
+
+  return false;
+}
+
+module.exports = { commands, handle };

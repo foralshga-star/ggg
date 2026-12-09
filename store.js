@@ -1,0 +1,35 @@
+const fs = require('fs');
+const path = require('path');
+
+// على ريل واي خله مسار الفوليوم مثل /data
+const DATA_DIR = process.env.DATA_DIR || __dirname;
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+const DATA_FILE = path.join(DATA_DIR, 'data.json');
+const IMG_DIR = path.join(DATA_DIR, 'images');
+if (!fs.existsSync(IMG_DIR)) fs.mkdirSync(IMG_DIR, { recursive: true });
+
+function load() {
+  try {
+    const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    d.settings ||= {}; d.chars ||= {}; d.ids ||= {}; d.idSettings ||= {};
+    return d;
+  } catch { return { settings: {}, chars: {}, ids: {}, idSettings: {} }; }
+}
+
+// حفظ آمن: كتابة مؤقتة ثم استبدال (ما يخرب الملف لو انقطع البوت وسط الحفظ)
+function save(d) {
+  const tmp = DATA_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(d, null, 2));
+  fs.renameSync(tmp, DATA_FILE);
+}
+
+// جلسات الخاص الشغالة (مشتركة بين النظامين عشان ما تتداخل الأسئلة)
+const sessions = new Set();
+
+// صور البنرات داخل مجلد assets (استبدل الملفات بصورك بنفس الاسم)
+function banner(file) {
+  const p = path.join(__dirname, 'assets', file);
+  return fs.existsSync(p) ? p : null;
+}
+
+module.exports = { banner, DATA_DIR, DATA_FILE, IMG_DIR, load, save, sessions };
