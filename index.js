@@ -47,6 +47,14 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المقبولين').setDescription('الرتبة اللي تنعطى للشخصية المقبولة').setRequired(true))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
+  new SlashCommandBuilder()
+    .setName('تحديد-روم-قبول-حذف-شخصية')
+    .setDescription('تحديد روم طلبات حذف الشخصيات (قبول / رفض من الإدارة)')
+    .addChannelOption(o => o.setName('الروم').setDescription('روم طلبات الحذف').setRequired(true)
+      .addChannelTypes(ChannelType.GuildText))
+    .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
 ].concat(identity.commands).map(c => c.toJSON());
 
 /* ===================== واجهات ===================== */
@@ -151,6 +159,36 @@ function reviewRow(userId) {
   );
 }
 
+function delReviewRow(userId) {
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`drf_delreview:${userId}`)
+      .setPlaceholder('اختر القرار')
+      .addOptions(
+        { label: 'قبول الحذف', value: 'accept' },
+        { label: 'رفض الحذف', value: 'reject' },
+        { label: 'إعادة الاختيار', value: 'reset' },
+      ),
+  );
+}
+
+function delEmbed(rec, statusText) {
+  const e = new EmbedBuilder()
+    .setColor(COLOR)
+    .setAuthor({ name: BRAND })
+    .setTitle('طلب حذف شخصية')
+    .addFields(
+      { name: 'الاسم الثلاثي', value: rec.name, inline: true },
+      { name: 'اسم روبلوكس', value: rec.roblox, inline: true },
+      { name: 'صاحب الحساب', value: `<@${rec.userId}>`, inline: true },
+      { name: 'سبب الحذف', value: String(rec.deletion?.reason || '-').slice(0, 1000) },
+    )
+    .setFooter(FOOTER)
+    .setTimestamp();
+  if (statusText) e.setDescription(statusText);
+  return e;
+}
+
 /* ===================== أدوات مساعدة ===================== */
 function normalizeDigits(s) {
   return s.replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))
@@ -178,6 +216,10 @@ function isReviewer(member, settings) {
   return member.permissions.has(PermissionFlagsBits.Administrator)
     || (settings?.reviewerRole && member.roles.cache.has(settings.reviewerRole));
 }
+function isDelReviewer(member, settings) {
+  const role = settings?.deleteReviewerRole || settings?.reviewerRole;
+  return member.permissions.has(PermissionFlagsBits.Administrator) || (role && member.roles.cache.has(role));
+}
 
 /* ===================== النسخ الاحتياطي (يوصل مالك البوت بالخاص) ===================== */
 
@@ -190,14 +232,22 @@ async function getOwner() {
 
 async function sendBackup(user, reason) {
   if (!fs.existsSync(DATA_FILE)) return false;
-  const files = [new AttachmentBuilder(DATA_FILE, { name: 'data.json' })];
-  fs.readdirSync(IMG_DIR).filter(f => f.endsWith('.png'))
-    .forEach(f => files.push(new AttachmentBuilder(path.join(IMG_DIR, f), { name: f })));
+  // بطاقات الهوية تتولد من جديد، ما نحتاجها بالنسخة (توفر الحجم)
+  const list = [{ p: DATA_FILE, n: 'data.json' }]
+    .concat(fs.readdirSync(IMG_DIR).filter(f => f.endsWith('.png') && !f.startsWith('id_card_')).map(f => ({ p: path.join(IMG_DIR, f), n: f })));
   const dm = await user.createDM();
-  for (let i = 0; i < files.length; i += 10) {
+  // نقسم الملفات دفعات (حد 10 ملفات و ~8MB للرسالة)
+  const batches = []; let cur = []; let size = 0;
+  for (const f of list) {
+    const sz = fs.statSync(f.p).size;
+    if (cur.length && (cur.length >= 10 || size + sz > 8 * 1024 * 1024)) { batches.push(cur); cur = []; size = 0; }
+    cur.push(f); size += sz;
+  }
+  if (cur.length) batches.push(cur);
+  for (let i = 0; i < batches.length; i++) {
     await dm.send({
-      content: i === 0 ? `**نسخة احتياطية DRF SYSTEM** (${reason}) — ${files.length - 1} صورة` : undefined,
-      files: files.slice(i, i + 10),
+      content: i === 0 ? `**نسخة احتياطية DRF SYSTEM** (${reason}) — ${list.length - 1} صورة` : undefined,
+      files: batches[i].map(f => new AttachmentBuilder(f.p, { name: f.n })),
     });
   }
   return true;
@@ -405,6 +455,22 @@ client.on('interactionCreate', async interaction => {
         });
       }
 
+      if (interaction.commandName === 'تحديد-روم-قبول-حذف-شخصية') {
+        const ch = interaction.options.getChannel('الروم');
+        const role = interaction.options.getRole('رتبة-المراجعين');
+        const db = load();
+        const cur = db.settings[interaction.guild.id] || {};
+        db.settings[interaction.guild.id] = { ...cur, deleteChannel: ch.id, ...(role ? { deleteReviewerRole: role.id } : {}) };
+        save(db);
+        return interaction.reply({
+          embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
+            .setTitle('تم الحفظ')
+            .setDescription(`روم طلبات حذف الشخصيات: ${ch}\nرتبة المراجعين: ${role ? role : (cur.reviewerRole ? `<@&${cur.reviewerRole}> (رتبة مراجعين الشخصيات)` : 'الأدمن فقط')}`)
+            .setFooter(FOOTER)],
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+
     }
 
     /* ---- قائمة البنل ---- */
@@ -433,38 +499,116 @@ client.on('interactionCreate', async interaction => {
         await resetMenu();
         if (!rec) return interaction.reply({ content: 'ما عندك شخصية. اختر **إنشاء شخصية**.', flags: MessageFlags.Ephemeral });
         if (rec.status === 'pending') return interaction.reply({ content: 'شخصيتك **قيد المراجعة**، انتظر رد الإدارة.', flags: MessageFlags.Ephemeral });
+        if (!fs.existsSync(imgPath(g.id, interaction.user.id))) return interaction.reply({ content: 'صورة شخصيتك ما لقيتها. كلم الإدارة.', flags: MessageFlags.Ephemeral });
         const file = new AttachmentBuilder(imgPath(g.id, interaction.user.id), { name: 'character.png' });
         return interaction.reply({ embeds: [charEmbed(rec, '**شخصية مقبولة**')], files: [file], flags: MessageFlags.Ephemeral });
       }
 
       if (choice === 'delete') {
-        await resetMenu();
+        resetMenu();
         if (!rec) return interaction.reply({ content: 'ما عندك شخصية عشان تنحذف.', flags: MessageFlags.Ephemeral });
-        const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId('drf_del_yes').setLabel('تأكيد الحذف').setStyle(ButtonStyle.Danger),
-          new ButtonBuilder().setCustomId('drf_del_no').setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
-        );
-        return interaction.reply({ content: '**متأكد تبي تحذف شخصيتك؟** ما تقدر ترجعها.', components: [row], flags: MessageFlags.Ephemeral });
+        if (rec.deletion?.status === 'pending') return interaction.reply({ content: 'عندك **طلب حذف** قيد المراجعة، انتظر رد الإدارة.', flags: MessageFlags.Ephemeral });
+        const st = db.settings[g.id];
+        if (!st?.deleteChannel) return interaction.reply({ content: 'لسه ما انحدد روم طلبات الحذف. كلم الإدارة.', flags: MessageFlags.Ephemeral });
+        const modal = new ModalBuilder()
+          .setCustomId('drf_delreq')
+          .setTitle('طلب حذف الشخصية')
+          .addComponents(new ActionRowBuilder().addComponents(
+            new TextInputBuilder().setCustomId('reason').setLabel('سبب حذف الشخصية')
+              .setStyle(TextInputStyle.Paragraph).setRequired(true).setMinLength(3).setMaxLength(500),
+          ));
+        return interaction.showModal(modal);
       }
     }
 
-    /* ---- تأكيد الحذف ---- */
-    if (interaction.isButton() && (interaction.customId === 'drf_del_yes' || interaction.customId === 'drf_del_no')) {
-      if (interaction.customId === 'drf_del_no') return interaction.update({ content: 'تم الإلغاء.', components: [] });
+    /* ---- مودال طلب الحذف (يرسل للروم) ---- */
+    if (interaction.type === InteractionType.ModalSubmit && interaction.customId === 'drf_delreq') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const g = interaction.guild;
-      const db = load();
+      const reason = interaction.fields.getTextInputValue('reason').trim();
       const k = key(g.id, interaction.user.id);
+      const db = load();
       const rec = db.chars[k];
-      if (!rec) return interaction.update({ content: 'ما عندك شخصية.', components: [] });
-      const settings = db.settings[g.id];
-      delete db.chars[k];
-      save(db);
-      fs.rmSync(imgPath(g.id, interaction.user.id), { force: true });
-      if (settings?.acceptedRole) {
-        const m = await g.members.fetch(interaction.user.id).catch(() => null);
-        await m?.roles.remove(settings.acceptedRole).catch(() => {});
+      const st = db.settings[g.id];
+      if (!rec) return interaction.editReply('ما عندك شخصية عشان تنحذف.');
+      if (rec.deletion?.status === 'pending') return interaction.editReply('عندك **طلب حذف** قيد المراجعة.');
+      if (!st?.deleteChannel) return interaction.editReply('لسه ما انحدد روم طلبات الحذف. كلم الإدارة.');
+      const ch = await g.channels.fetch(st.deleteChannel).catch(() => null);
+      if (!ch) return interaction.editReply('روم طلبات الحذف ما انلقى. كلم الإدارة.');
+
+      rec.deletion = { status: 'pending', reason, at: new Date().toISOString() };
+      save(db); // نحفظ أول عشان ما ينرسل طلبين
+      const files = fs.existsSync(imgPath(g.id, interaction.user.id))
+        ? [new AttachmentBuilder(imgPath(g.id, interaction.user.id), { name: 'character.png' })] : [];
+      const embed = delEmbed(rec);
+      if (files.length) embed.setImage('attachment://character.png');
+      try {
+        await ch.send({ embeds: [embed], files, components: [delReviewRow(interaction.user.id)] });
+      } catch (e) {
+        console.error('فشل إرسال طلب الحذف:', e);
+        const f = load();
+        if (f.chars[k]) { delete f.chars[k].deletion; save(f); }
+        return interaction.editReply('ما قدرت أرسل الطلب للروم (البوت ما عنده صلاحية). كلم الإدارة.');
       }
-      return interaction.update({ content: 'تم حذف شخصيتك.', components: [] });
+      return interaction.editReply('تم إرسال **طلب حذف شخصيتك** للإدارة. بيجيك رد بالخاص.');
+    }
+
+    /* ---- قائمة مراجعة طلبات الحذف ---- */
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('drf_delreview:')) {
+      const userId = interaction.customId.split(':')[1];
+      const g = interaction.guild;
+      const db0 = load();
+      if (!isDelReviewer(interaction.member, db0.settings[g.id]))
+        return interaction.reply({ content: 'ما عندك صلاحية مراجعة طلبات الحذف.', flags: MessageFlags.Ephemeral });
+      const choice = interaction.values[0];
+      if (choice === 'reset') return interaction.update({ components: [delReviewRow(userId)] });
+
+      await interaction.deferUpdate();
+      const k = key(g.id, userId);
+      const db = load();
+      const rec = db.chars[k];
+      if (!rec || rec.deletion?.status !== 'pending') {
+        await interaction.editReply({ components: [] });
+        return interaction.followUp({ content: 'هذا الطلب انتهى أو انحذف.', flags: MessageFlags.Ephemeral });
+      }
+      const st = db.settings[g.id];
+      const user = await client.users.fetch(userId).catch(() => null);
+
+      if (choice === 'accept') {
+        const hadId = !!db.ids[k];
+        const idRole = db.idSettings[g.id]?.acceptedRole;
+        delete db.chars[k];
+        delete db.ids[k]; // الهوية مربوطة بالشخصية، تنحذف معها
+        save(db);
+        fs.rmSync(imgPath(g.id, userId), { force: true });
+        identity.removeFiles(g.id, userId);
+        const m = await g.members.fetch(userId).catch(() => null);
+        if (m) {
+          if (st?.acceptedRole) await m.roles.remove(st.acceptedRole).catch(() => {});
+          if (hadId && idRole) await m.roles.remove(idRole).catch(() => {});
+        }
+        await user?.send({
+          embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
+            .setTitle('تم قبول طلب حذف شخصيتك')
+            .setDescription(`**تم حذف شخصيتك.**${hadId ? '\nوتم حذف **هويتك** معها لأنها مربوطة بالشخصية.' : ''}\n\nتقدر تسوي شخصية جديدة من **إنشاء شخصية**.`)
+            .setFooter(FOOTER)],
+        }).catch(() => {});
+        return interaction.editReply({ embeds: [delEmbed(rec, `**تم قبول الحذف** بواسطة ${interaction.user}`)], components: [] });
+      }
+
+      if (choice === 'reject') {
+        const reason = rec.deletion.reason;
+        delete rec.deletion; // يقدر يطلب من جديد
+        save(db);
+        await user?.send({
+          embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
+            .setTitle('تم رفض طلب حذف شخصيتك')
+            .setDescription('**رفضت الإدارة طلب حذف شخصيتك.** شخصيتك باقية.')
+            .setFooter(FOOTER)],
+        }).catch(() => {});
+        const shown = { ...rec, deletion: { reason } };
+        return interaction.editReply({ embeds: [delEmbed(shown, `**تم رفض الحذف** بواسطة ${interaction.user}`)], components: [] });
+      }
     }
 
     /* ---- قائمة المراجعة (قبول / رفض) ---- */
@@ -485,6 +629,7 @@ client.on('interactionCreate', async interaction => {
         return interaction.update({ content: 'هذا التقديم انتهى أو انحذف.', components: [] });
 
       if (choice === 'accept') {
+        await interaction.deferUpdate(); // عشان ما تنتهي مهلة التفاعل (3 ثواني) وتخرب العملية
         rec.status = 'accepted';
         save(db);
         const member = await g.members.fetch(userId).catch(() => null);
@@ -493,10 +638,10 @@ client.on('interactionCreate', async interaction => {
         await user?.send({
           embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
             .setTitle('تم قبول شخصيتك')
-            .setDescription('**تم قبول شخصيتك!**\nتقدر تشوف تقديمك من خيار **عرض شخصيتي** في القائمة.')
+            .setDescription('**تم قبول شخصيتك!**\nتقدر تشوف تقديمك من خيار **عرض شخصيتي** في القائمة.\nوالحين تقدر تسوي **هوية** من نظام الهويات.')
             .setFooter(FOOTER)],
         }).catch(() => {});
-        return interaction.update({
+        return interaction.editReply({
           content: '',
           embeds: [charEmbed(rec, `**تم القبول** بواسطة ${interaction.user}`).setColor(COLOR)],
           components: [],
@@ -530,6 +675,7 @@ client.on('interactionCreate', async interaction => {
       if (!rec || rec.status !== 'pending')
         return interaction.reply({ content: 'هذا التقديم انتهى أو انحذف.', flags: MessageFlags.Ephemeral });
 
+      await interaction.deferUpdate();
       delete db.chars[k]; // يقدر يقدم من جديد
       save(db);
       fs.rmSync(imgPath(g.id, userId), { force: true });
@@ -545,7 +691,7 @@ client.on('interactionCreate', async interaction => {
       const embed = EmbedBuilder.from(interaction.message.embeds[0])
         .setColor(COLOR)
         .setDescription(`**تم الرفض** بواسطة ${interaction.user}\n**السبب:** ${reason}`);
-      return interaction.update({ embeds: [embed], components: [] });
+      return interaction.editReply({ embeds: [embed], components: [] });
     }
   } catch (err) {
     console.error(err);
@@ -556,17 +702,22 @@ client.on('interactionCreate', async interaction => {
 });
 
 process.on('unhandledRejection', e => console.error('unhandledRejection:', e));
+process.on('uncaughtException', e => console.error('uncaughtException:', e));
+client.on(Events.Error, e => console.error('client error:', e));
+client.on(Events.ShardError, e => console.error('shard error:', e));
 
 /* ===================== التشغيل ===================== */
 client.once(Events.ClientReady, async () => {
   console.log(`${client.user.tag} شغال`);
   client.user.setActivity('DRF SYSTEM');
+  try { identity.migrateIdNumbers(); } catch (e) { console.error('فشل تحويل أرقام الهويات', e); }
   setTimeout(autoBackup, 60 * 1000);
   setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {
     if (process.env.GUILD_ID) {
       const guild = await client.guilds.fetch(process.env.GUILD_ID);
       await guild.commands.set(commands);
+      await client.application.commands.set([]); // يمسح الأوامر العامة القديمة عشان ما تتكرر
       console.log('تم تسجيل الأوامر في السيرفر');
     } else {
       await client.application.commands.set(commands);

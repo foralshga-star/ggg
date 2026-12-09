@@ -155,12 +155,46 @@ function calcAge({ d, mo, y }) {
   if (n.getMonth() + 1 < mo || (n.getMonth() + 1 === mo && n.getDate() < d)) a--;
   return a;
 }
+// رقم الهوية: 6 أرقام فقط (100000 - 999999) وما يتكرر أبداً
 function genIdNumber(db) {
-  const used = new Set(Object.values(db.ids).map(r => r.idNumber));
+  const used = new Set(Object.values(db.ids).map(r => r.idNumber).filter(Boolean));
+  if (used.size >= 900000) throw new Error('انتهت أرقام الهويات المتاحة');
   let n;
-  do { n = String(crypto.randomInt(1000000000, 9999999999)); } while (used.has(n));
+  do { n = String(crypto.randomInt(100000, 1000000)); } while (used.has(n));
   return n;
 }
+
+// يحول أي رقم هوية قديم (مو 6 أرقام) لرقم جديد من 6 أرقام عند تشغيل البوت
+function migrateIdNumbers() {
+  const db = load();
+  let changed = 0;
+  for (const r of Object.values(db.ids)) {
+    if (r.status === 'accepted' && !/^\d{6}$/.test(String(r.idNumber || ''))) {
+      r.idNumber = genIdNumber(db);
+      changed++;
+    }
+  }
+  if (changed) { save(db); console.log(`تم تحويل ${changed} رقم هوية قديم إلى 6 أرقام`); }
+}
+
+// التحقق: بيانات الهوية لازم تطابق الشخصية المقبولة لنفس الشخص
+function characterProblem(db, guildId, userId) {
+  const c = db.chars[k(guildId, userId)];
+  if (!c) return 'ما عندك **شخصية**. لازم تسوي شخصية وتنقبل أول قبل الهوية.';
+  if (c.status !== 'accepted') return 'شخصيتك **قيد المراجعة**. انتظر قبولها أول.';
+  if (c.deletion?.status === 'pending') return 'عندك **طلب حذف شخصية** قيد المراجعة، ما تقدر تسوي هوية الحين.';
+  return null;
+}
+function matchesCharacter(rec, c) {
+  return !!c && c.status === 'accepted' && c.userId === rec.userId
+    && c.name === rec.name && c.age === rec.age && c.birth === rec.birth && c.birthplace === rec.birthplace;
+}
+
+function removeFiles(guildId, userId) {
+  fs.rmSync(facePath(guildId, userId), { force: true });
+  fs.rmSync(cardPath(guildId, userId), { force: true });
+}
+
 function isReviewer(member, st) {
   return member.permissions.has(PermissionFlagsBits.Administrator)
     || (st?.reviewerRole && member.roles.cache.has(st.reviewerRole));
@@ -179,9 +213,12 @@ async function startCreation(user, guild) {
   const db = load();
   const st = db.idSettings[guild.id];
   if (!st?.reviewChannel) return { ok: false, msg: 'لسه ما انحدد روم الهويات. كلم الإدارة.' };
+  const problem = characterProblem(db, guild.id, user.id);
+  if (problem) return { ok: false, msg: problem };
   if (db.ids[k(guild.id, user.id)]) return { ok: false, msg: 'عندك هوية موجودة (أو قيد المراجعة). احذفها أول إذا تبي تسوي جديدة.' };
   if (sessions.has(user.id)) return { ok: false, msg: 'عندك عملية إنشاء شغالة بالخاص، كملها أول.' };
 
+  const char = db.chars[k(guild.id, user.id)];
   let dm;
   try {
     dm = await user.createDM();
@@ -189,11 +226,15 @@ async function startCreation(user, guild) {
       embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
         .setTitle('إنشاء هوية')
         .setDescription([
-          'راح أسألك كم سؤال، جاوب على كل سؤال برسالة وحدة هنا بالخاص.',
+          'بيانات هويتك تنأخذ **تلقائياً من شخصيتك المقبولة** عشان تكون مطابقة 100%:',
           '',
+          `> الاسم: **${char.name}**`,
+          `> العمر: **${char.age}**`,
+          `> تاريخ الميلاد: **${char.birth}**`,
+          `> مكان الميلاد: **${char.birthplace}**`,
+          '',
+          'باقي عليك سؤالين فقط: **صورة الوجه** و**فصيلة الدم**.',
           '> عندك **5 دقايق** لكل سؤال.',
-          '> اكتب الاسم **ثلاثي**.',
-          `> العمر **${MIN_AGE}+** وتاريخ الميلاد لازم يطابق عمرك.`,
           '> صورة **الوجه** لازم تكون **واضحة**.',
           '> اكتب `إلغاء` بأي وقت لإيقاف العملية.',
         ].join('\n'))
@@ -235,38 +276,15 @@ async function ask(dm, user, step, total, title, body, validate, wantsMsg = fals
 }
 
 async function runQuestions(user, guild, dm) {
-  const T = 6;
+  const T = 2;
 
-  const name = await ask(dm, user, 1, T, 'الاسم الثلاثي', 'اكتب **اسمك الثلاثي**.', t => {
-    const parts = t.split(/\s+/).filter(Boolean);
-    if (parts.length < 3) return { error: 'لازم الاسم يكون **ثلاثي** (ثلاث كلمات).' };
-    if (!parts.every(p => /^[\p{L}'-]{2,}$/u.test(p))) return { error: 'الاسم لازم يكون حروف فقط بدون أرقام أو رموز.' };
-    return { value: parts.join(' ') };
-  });
-  if (!name) return;
+  // البيانات تنسحب من الشخصية المقبولة (ما أحد يقدر يكتب بيانات مختلفة)
+  const pre = load();
+  const problem = characterProblem(pre, guild.id, user.id);
+  if (problem) { await dm.send(problem); return; }
+  const char = pre.chars[k(guild.id, user.id)];
 
-  const age = await ask(dm, user, 2, T, 'العمر', `اكتب **عمرك** بالأرقام (${MIN_AGE} أو أكثر).`, t => {
-    const n = Number(normalizeDigits(t));
-    if (!Number.isInteger(n)) return { error: 'اكتب العمر بالأرقام فقط.' };
-    if (n < MIN_AGE) return { error: `العمر لازم يكون ${MIN_AGE} أو أكثر.` };
-    if (n > 80) return { error: 'اكتب عمر منطقي.' };
-    return { value: n };
-  });
-  if (!age) return;
-
-  const birth = await ask(dm, user, 3, T, 'تاريخ الميلاد', 'اكتب **تاريخ ميلادك** بصيغة `يوم/شهر/سنة` مثال: `15/3/2000`\nلازم يطابق عمرك.', t => {
-    const b = parseBirth(t);
-    if (!b) return { error: 'صيغة التاريخ غلط. استخدم `يوم/شهر/سنة` مثال `15/3/2000`.' };
-    if (calcAge(b) !== age) return { error: `تاريخ الميلاد ما يطابق عمرك (${age}). تأكد وكتبه مرة ثانية.` };
-    return { value: b.text };
-  });
-  if (!birth) return;
-
-  const birthplace = await ask(dm, user, 4, T, 'مكان الميلاد', 'اكتب **مكان ميلادك**.', t =>
-    t.length < 2 ? { error: 'اكتب مكان صحيح.' } : t.length > 40 ? { error: 'الحد الأقصى 40 حرف.' } : { value: t });
-  if (!birthplace) return;
-
-  const imageUrl = await ask(dm, user, 5, T, 'صورة الوجه', 'أرسل **صورة لوجهك** واضحة كمرفق.', m => {
+  const imageUrl = await ask(dm, user, 1, T, 'صورة الوجه', 'أرسل **صورة لوجهك** واضحة كمرفق.', m => {
     const a = m.attachments.find(x => x.contentType?.startsWith('image/'));
     return a ? { value: a.url } : { error: 'لازم ترسل **صورة** كمرفق.' };
   }, true);
@@ -274,7 +292,7 @@ async function runQuestions(user, guild, dm) {
 
   // فصيلة الدم (سلكت مينو)
   const bloodMsg = await dm.send({
-    embeds: [qEmbed(6, T, 'فصيلة الدم', 'اختر **فصيلة دمك** من القائمة.')],
+    embeds: [qEmbed(2, T, 'فصيلة الدم', 'اختر **فصيلة دمك** من القائمة.')],
     components: [new ActionRowBuilder().addComponents(
       new StringSelectMenuBuilder().setCustomId('id_blood').setPlaceholder('اختر فصيلة الدم')
         .addOptions(BLOODS.map(b => ({ label: b, value: b }))),
@@ -295,15 +313,22 @@ async function runQuestions(user, guild, dm) {
   const res = await fetch(imageUrl);
   if (!res.ok) throw new Error('فشل تنزيل الصورة');
   const faceBuf = Buffer.from(await res.arrayBuffer());
-  fs.writeFileSync(facePath(guild.id, user.id), faceBuf);
 
   const db = load();
+  // تحقق أخير: الشخصية للحين موجودة ومقبولة وما انطلب حذفها وما عنده هوية
+  const p2 = characterProblem(db, guild.id, user.id);
+  if (p2) { await dm.send(p2); return; }
+  if (db.ids[k(guild.id, user.id)]) { await dm.send('عندك هوية موجودة (أو قيد المراجعة).'); return; }
+  const c = db.chars[k(guild.id, user.id)];
   const st = db.idSettings[guild.id];
+  if (!st?.reviewChannel) { await dm.send('روم الهويات انحذف أو ما انحدد. كلم الإدارة.'); return; }
+
+  fs.writeFileSync(facePath(guild.id, user.id), faceBuf);
   const channel = await guild.channels.fetch(st.reviewChannel);
 
-  const rec = { userId: user.id, guildId: guild.id, name, age, birth, birthplace, blood, status: 'pending' };
+  const rec = { userId: user.id, guildId: guild.id, name: c.name, age: c.age, birth: c.birth, birthplace: c.birthplace, blood, status: 'pending' };
   await channel.send({
-    embeds: [appEmbed(rec)],
+    embeds: [appEmbed(rec, '**تم التحقق:** البيانات مطابقة للشخصية المقبولة.')],
     files: [new AttachmentBuilder(facePath(guild.id, user.id), { name: 'face.png' })],
     components: [reviewRow(user.id)],
   });
@@ -387,6 +412,10 @@ async function handle(interaction, client) {
       if (!rec) { await interaction.reply({ content: 'ما عندك هوية. اختر **إنشاء هوية**.', flags: MessageFlags.Ephemeral }); return true; }
       if (rec.status === 'pending') { await interaction.reply({ content: 'هويتك **قيد المراجعة**، انتظر رد الإدارة.', flags: MessageFlags.Ephemeral }); return true; }
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      if (!matchesCharacter(rec, load().chars[k(g.id, interaction.user.id)])) {
+        await interaction.editReply('هويتك ما تطابق شخصيتك (أو شخصيتك انحذفت). كلم الإدارة.');
+        return true;
+      }
       await interaction.editReply({ embeds: [cardEmbed('هويتك', '**بطاقة هويتك في مملكة دريفت تايم**')], files: [await cardFile(rec)] });
       return true;
     }
@@ -406,10 +435,11 @@ async function handle(interaction, client) {
   /* ---- تأكيد الحذف ---- */
   if (interaction.isButton() && (interaction.customId === 'id_del_yes' || interaction.customId === 'id_del_no')) {
     if (interaction.customId === 'id_del_no') { await interaction.update({ content: 'تم الإلغاء.', components: [] }); return true; }
+    await interaction.deferUpdate();
     const g = interaction.guild;
     const db = load();
     const kk = k(g.id, interaction.user.id);
-    if (!db.ids[kk]) { await interaction.update({ content: 'ما عندك هوية.', components: [] }); return true; }
+    if (!db.ids[kk]) { await interaction.editReply({ content: 'ما عندك هوية.', components: [] }); return true; }
     delete db.ids[kk];
     save(db);
     {
@@ -419,9 +449,8 @@ async function handle(interaction, client) {
         await m?.roles.remove(st.acceptedRole).catch(() => {});
       }
     }
-    fs.rmSync(facePath(g.id, interaction.user.id), { force: true });
-    fs.rmSync(cardPath(g.id, interaction.user.id), { force: true });
-    await interaction.update({ content: 'تم حذف هويتك.', components: [] });
+    removeFiles(g.id, interaction.user.id);
+    await interaction.editReply({ content: 'تم حذف هويتك.', components: [] });
     return true;
   }
 
@@ -451,11 +480,21 @@ async function handle(interaction, client) {
     const user = await client.users.fetch(userId).catch(() => null);
 
     if (choice === 'accept') {
+      // تحقق: لازم صاحب الهوية عنده شخصية مقبولة وبياناتها مطابقة
+      if (!matchesCharacter(rec, db.chars[kk])) {
+        delete db.ids[kk];
+        save(db);
+        removeFiles(g.id, userId);
+        await interaction.editReply({ embeds: [appEmbed(rec, '**تم إلغاء التقديم تلقائياً:** صاحب الهوية ما عنده شخصية مقبولة مطابقة.')], components: [] });
+        await user?.send('تم إلغاء تقديم هويتك لأن شخصيتك غير موجودة أو غير مطابقة. سو شخصية أول ثم قدّم على الهوية.').catch(() => {});
+        return true;
+      }
+
+      // نحفظ أول (بدون أي await بين القراءة والحفظ) عشان ما يضيع شي لو صار تعديل بنفس الوقت
       rec.status = 'accepted';
       rec.idNumber = genIdNumber(db);
       rec.issuedAt = new Date().toISOString();
-      const faceBuf = fs.existsSync(facePath(g.id, userId)) ? fs.readFileSync(facePath(g.id, userId)) : null;
-      fs.writeFileSync(cardPath(g.id, userId), await renderIdCard(rec, faceBuf));
+      rec.verifiedAt = rec.issuedAt;
       save(db);
 
       if (st?.acceptedRole) {
@@ -468,14 +507,14 @@ async function handle(interaction, client) {
         files: [await cardFile(rec)],
       }).catch(() => {});
 
-      await interaction.editReply({ embeds: [appEmbed(rec, `**تم القبول** بواسطة ${interaction.user}`)], components: [] });
+      await interaction.editReply({ embeds: [appEmbed(rec, `**تم القبول** بواسطة ${interaction.user}\nرقم الهوية: \`${rec.idNumber}\``)], components: [] });
       return true;
     }
 
     if (choice === 'reject') {
       delete db.ids[kk]; // يقدر يقدم من جديد
       save(db);
-      fs.rmSync(facePath(g.id, userId), { force: true });
+      removeFiles(g.id, userId);
       await user?.send({
         embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
           .setTitle('تم رفضك')
@@ -490,4 +529,4 @@ async function handle(interaction, client) {
   return false;
 }
 
-module.exports = { commands, handle };
+module.exports = { commands, handle, migrateIdNumbers, removeFiles };
