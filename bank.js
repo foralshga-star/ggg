@@ -20,12 +20,14 @@ const MAX_ADMIN = 1e9;           // أقصى مبلغ إضافة/إزالة من
 const MAX_BALANCE = 1e13;        // سقف أمان للرصيد
 const STATEMENT_DAYS = 30;       // مدة كشف الحساب
 const TX_KEEP = 200;             // عدد العمليات المحفوظة لكل حساب
+const GIFT = 200;                // هدية الدولة عند فتح حساب بنكي
 
 const TX_LABEL = {
   transfer_out: 'تحويل صادر', transfer_in: 'تحويل وارد', deposit: 'إيداع', withdraw: 'سحب',
   loan_in: 'إيداع قرض', admin_add: 'إضافة من الإدارة', admin_remove: 'خصم من الإدارة', zero: 'تصفير الحساب',
+  gift: 'هدية من الدولة', distribute: 'توزيع مالي من الدولة', trade_buy: 'شراء أسهم', trade_sell: 'بيع أسهم',
 };
-const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-' };
+const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-', gift: '+', distribute: '+', trade_buy: '-', trade_sell: '+' };
 const LOAN_LABEL = { pending: 'قيد المراجعة', accepted: 'مقبول', rejected: 'مرفوض', cancelled: 'ملغي' };
 
 /* ===================== الأوامر ===================== */
@@ -137,6 +139,7 @@ function createPanelEmbed(hasBanner) {
     'بياناتك تنأخذ **تلقائياً من هويتك**، وبيصدر لك **رقم ايبان** خاص فيك.',
     '',
     '> ◆ لازم تكون عندك **هوية** مقبولة',
+    `> ◆ **هدية من الدولة** ${GIFT} ريال دريفت تايمي عند فتح الحساب`,
     '> ◆ حساب واحد فقط لكل عميل',
     LINE,
     '__اضغط الزر بالأسفل لإنشاء حسابك__',
@@ -155,6 +158,7 @@ function finRow(roleId) {
         { label: 'إيقاف خدمات', value: 'freeze', description: 'إيقاف الخدمات البنكية لعميل' },
         { label: 'فتح خدمات', value: 'unfreeze', description: 'إعادة تفعيل خدمات عميل موقوف' },
         { label: 'تصفير حساب', value: 'zero', description: 'تصفير رصيد العميل (بنك + كاش)' },
+        { label: 'توزيع فلوس', value: 'distribute', description: 'توزيع مبلغ على كل الحسابات البنكية' },
       ),
   );
 }
@@ -172,6 +176,7 @@ function finPanelEmbed(roleId, hasBanner) {
     '> ◆ **إضافة فلوس** / **إزالة فلوس**',
     '> ◆ **إيقاف خدمات** / **فتح خدمات**',
     '> ◆ **تصفير حساب**',
+    '> ◆ **توزيع فلوس**: مبلغ لكل من عنده حساب بنكي',
     '',
     '__قبول ورفض القروض لهذي الرتبة فقط__',
     LINE,
@@ -277,10 +282,11 @@ function opCreate(g, u) {
   if (gt.error) return gt;
   if (gt.acct) return { error: `عندك حساب بنكي بالفعل، رقم الايبان: \`${gt.acct.iban}\`.` };
   const acct = {
-    userId: u, guildId: g, iban: genIban(gt.b), balance: 0, cash: 0,
+    userId: u, guildId: g, iban: genIban(gt.b), balance: GIFT, cash: 0,
     totalWithdrawn: 0, totalDeposited: 0, createdAt: new Date().toISOString(), tx: [],
   };
   gt.b.accounts[k(g, u)] = acct;
+  pushTx(acct, { type: 'gift', amount: GIFT, ref: genRef(), note: 'هدية من الدولة' });
   save(db);
   return { acct, idr: gt.idr };
 }
@@ -413,6 +419,7 @@ function createdEmbed(acct, idr) {
     'تم إنشاء حسابك البنكي في **بنك دريفت تايم المركزي** بنجاح، ونرحب بكم بين عملائنا الكرام.',
     '',
     `رقم الايبان الخاص بكم: \`${acct.iban}\``,
+    `وصلتكم **هدية من الدولة** بمبلغ **${money(GIFT)}** وأُضيفت لرصيدكم.`,
     LINE,
     'نتشرف بخدمتكم دائماً.',
     '__إدارة بنك دريفت تايم المركزي__',
@@ -840,6 +847,7 @@ const FIN_MODALS = {
   freeze: ['إيقاف خدمات عميل', [Q, { id: 'reason', label: 'سبب الإيقاف', long: true, min: 3, max: 300 }]],
   unfreeze: ['فتح خدمات عميل', [Q]],
   zero: ['تصفير حساب عميل', [Q, { id: 'confirm', label: 'اكتب كلمة: تأكيد', max: 10 }]],
+  distribute: ['توزيع فلوس على كل الحسابات', [{ id: 'amount', label: 'المبلغ لكل حساب بنكي', max: 15 }, { id: 'reason', label: 'السبب (اختياري)', required: false, max: 200 }]],
 };
 
 async function handleFinMenu(i) {
@@ -855,10 +863,84 @@ async function handleFinMenu(i) {
   return i.showModal(modal(`bk_fm:${i.values[0]}:${roleId}`, def[0], def[1]));
 }
 
+/* ---- توزيع فلوس على كل الحسابات (مع تأكيد) ---- */
+const pendingDist = new Map(); // token -> { g, amount, reason, by, roleId, exp }
+
+function opDistribute(g, amount, reason) {
+  const db = load();
+  const b = bankDb(db);
+  let n = 0, skipped = 0;
+  for (const a of Object.values(b.accounts)) {
+    if (a.guildId !== g) continue;
+    if (a.balance + amount > MAX_BALANCE) { skipped++; continue; }
+    a.balance += amount;
+    pushTx(a, { type: 'distribute', amount, ref: genRef(), note: reason });
+    n++;
+  }
+  save(db);
+  return { n, skipped, total: n * amount };
+}
+
+async function handleDistribute(i, roleId) {
+  await i.deferReply({ flags: EPH });
+  const get = id => { try { return i.fields.getTextInputValue(id).trim(); } catch { return ''; } };
+  const am = parseAmount(get('amount'), MAX_ADMIN);
+  if (am.error) return respond(i, errEmbed(am.error));
+  const reason = get('reason') || 'توزيع من الدولة';
+  const count = Object.values(bankDb(load()).accounts).filter(a => a.guildId === i.guild.id).length;
+  if (!count) return respond(i, errEmbed('ما فيه أي حساب بنكي للتوزيع عليه.'));
+  for (const [t, p] of pendingDist) if (p.exp < Date.now()) pendingDist.delete(t);
+  const token = crypto.randomBytes(6).toString('hex');
+  pendingDist.set(token, { g: i.guild.id, amount: am.value, reason, by: i.user.id, roleId, exp: Date.now() + 5 * 60 * 1000 });
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`bk_dist:ok:${token}`).setLabel('تأكيد التوزيع').setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId(`bk_dist:no:${token}`).setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
+  );
+  return i.editReply({
+    embeds: [card([
+      '# __Confirm Distribution__', '## __تأكيد توزيع الفلوس__', LINE,
+      `راح ينضاف **${money(am.value)}** لكل حساب بنكي في السيرفر.`,
+      `**عدد الحسابات:** ${fmt(count)}`,
+      `**الإجمالي:** ${money(am.value * count)}`,
+      `**السبب:** ${reason}`, LINE,
+      '__الطلب صالح 5 دقايق__',
+    ].join('\n'))],
+    components: [row],
+  });
+}
+
+async function handleDistButton(i) {
+  const [, act, token] = i.customId.split(':');
+  const p = pendingDist.get(token);
+  if (!p || p.exp < Date.now()) { pendingDist.delete(token); return i.update({ embeds: [errEmbed('انتهت صلاحية الطلب. افتح التوزيع من جديد.')], components: [] }); }
+  if (i.user.id !== p.by || !canFin(i.member, p.roleId)) return i.reply({ embeds: [errEmbed('هذا الطلب مو لك.')], flags: EPH });
+  pendingDist.delete(token);
+  if (act === 'no') return i.update({ embeds: [card('# __Cancelled__\n## __تم إلغاء التوزيع__')], components: [] });
+  const r = opDistribute(p.g, p.amount, p.reason);
+  await i.update({
+    embeds: [card([
+      '# __Done__', '## __تم توزيع الفلوس__', LINE,
+      `تم إضافة **${money(p.amount)}** لـ **${fmt(r.n)}** حساب بنكي.`,
+      `**الإجمالي الموزّع:** ${money(r.total)}`,
+      r.skipped ? `**تم تخطي ${r.skipped} حساب** (وصل للحد الأعلى للرصيد).` : '',
+      LINE,
+    ].filter(Boolean).join('\n'))],
+    components: [],
+  });
+  return blog(i.guild, 'تحكم المالية | توزيع فلوس', [
+    { name: 'المسؤول', value: `${i.user}`, inline: true },
+    { name: 'المبلغ لكل حساب', value: money(p.amount), inline: true },
+    { name: 'عدد المستفيدين', value: fmt(r.n), inline: true },
+    { name: 'الإجمالي', value: money(r.total), inline: true },
+    { name: 'السبب', value: p.reason },
+  ]);
+}
+
 async function handleFinModal(i, client) {
   const [, action, roleId] = i.customId.split(':');
   const g = i.guild;
   if (!canFin(i.member, roleId)) return i.reply({ embeds: [errEmbed('ما عندك صلاحية استخدام لوحة المالية.')], flags: EPH });
+  if (action === 'distribute') return handleDistribute(i, roleId);
   await i.deferReply({ flags: EPH });
 
   const q = i.fields.getTextInputValue('q');
@@ -969,6 +1051,7 @@ async function handle(i, client) {
   if (i.isChatInputCommand()) return handleCommand(i);
 
   if (i.isButton() && i.customId === 'bk_create') { await handleCreate(i, client); return true; }
+  if (i.isButton() && i.customId.startsWith('bk_dist:')) { await handleDistButton(i); return true; }
 
   if (i.isStringSelectMenu()) {
     if (i.customId === 'bk_menu') { await handleMenu(i, client); return true; }
@@ -985,4 +1068,5 @@ async function handle(i, client) {
   return false;
 }
 
-module.exports = { commands, handle, closeAccountSync, logAccountClosed, _t: { findAccounts, opCreate, opTransfer, opCash, opLoanRequest, opLoanDecide, genIban } };
+module.exports = { commands, handle, closeAccountSync, logAccountClosed,
+  api: { bankDb, gate, pushTx, genRef, blog, card, errEmbed, money, fmt, LINE, normAr, normDigits, parseAmount, MAX_BALANCE }, _t: { opDistribute, findAccounts, opCreate, opTransfer, opCash, opLoanRequest, opLoanDecide, genIban } };
