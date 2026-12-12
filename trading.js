@@ -23,6 +23,9 @@ const TICK_MS = 30 * 1000;    // كل كم ثانية يتغير سهم
 const HISTORY = 60;           // عدد نقاط الرسم البياني المحفوظة
 const MAX_QTY = 1000000;      // أقصى كمية للأمر الواحد
 const TRADE_LOG = 30;         // عدد العمليات المحفوظة لكل محفظة
+const RISE_BIAS = 0.10;       // زيادة احتمال الارتفاع (تقل تدريجياً كل ما غلا السهم)
+const RISE_BOOST = 0.25;      // تكبير حركة الارتفاع (تقل تدريجياً كل ما غلا السهم)
+const MAX_ALERTS = 4;         // أقصى عدد شركات لإشعارات الشخص الواحد (= كل الشركات)
 
 const COMPANIES = [
   { sym: 'ARM', ar: 'أرامكو', en: 'Aramco', alias: ['aramco', 'arm', 'ارامكو', 'ارمكو'] },
@@ -66,7 +69,7 @@ const pctText = (a, b) => (b ? `${a >= 0 ? '+' : '-'}${Math.abs((a / b) * 100).t
 function tdb(db) {
   db.trade ||= {};
   const t = db.trade;
-  t.market ||= {}; t.portfolios ||= {}; t.settings ||= {}; t.news ||= [];
+  t.market ||= {}; t.portfolios ||= {}; t.settings ||= {}; t.news ||= []; t.alerts ||= {};
   for (const c of COMPANIES) {
     if (!t.market[c.sym]) {
       t.market[c.sym] = {
@@ -99,32 +102,43 @@ function tick() {
   const dk = dayKey();
   if (m.dayKey !== dk) { m.dayKey = dk; m.open = m.price; m.high = m.price; m.low = m.price; }
 
+  // مساحة الصعود: 1 عند سعر البداية وتقل لين توصل 0 عند أعلى سعر (عشان السهم ما يلزق بالسقف بسرعة)
+  const room = clamp(1 - Math.log(m.price / START_PRICE) / Math.log(MAX_PRICE / START_PRICE), 0, 1);
+
   // اتجاه عام بطيء يتغير مع الوقت (يعطي حركة أقرب للسوق الحقيقي)
   m.trend = clamp(m.trend * 0.92 + (Math.random() - 0.5) * 0.5, -1, 1);
-  let pUp = 0.51 + 0.2 * m.trend;
+  let pUp = 0.50 + RISE_BIAS * room + 0.18 * m.trend;
   if (m.price > MAX_PRICE * 0.7) pUp -= 0.25; // قرب السقف ينزل أكثر
   if (m.price < 30) pUp += 0.2;               // قرب القاع يطلع أكثر
-  const up = Math.random() < pUp;
+  let up = Math.random() < pUp;
 
   let pct = 0.004 + Math.random() * Math.random() * 0.05; // غالباً حركة صغيرة
   let isNews = false;
-  if (Math.random() < 0.03) { pct = 0.10 + Math.random() * 0.15; isNews = true; } // خبر قوي
+  if (Math.random() < 0.03) { // خبر قوي (أغلبه إيجابي)
+    pct = 0.10 + Math.random() * 0.15; isNews = true;
+    up = Math.random() < 0.55 + 0.15 * room;
+  }
+  pct *= up ? 1 + RISE_BOOST * room : 0.9; // الصعود أقوى من النزول
   let np = Math.round(m.price * (1 + (up ? pct : -pct)));
   if (np === m.price) np += up ? 1 : -1;
   np = clamp(np, MIN_PRICE, MAX_PRICE);
 
+  let newsText = null;
   if (isNews && np !== m.price) {
     const pool = np > m.price ? NEWS_UP : NEWS_DOWN;
-    t.news.unshift({ sym: co.sym, up: np > m.price, text: pool[crypto.randomInt(pool.length)].replace('{n}', co.ar), at: new Date().toISOString() });
+    newsText = pool[crypto.randomInt(pool.length)].replace('{n}', co.ar);
+    t.news.unshift({ sym: co.sym, up: np > m.price, text: newsText, at: new Date().toISOString() });
     t.news.length = Math.min(t.news.length, 10);
   }
 
+  const before = m.price;
   m.prev = m.price; m.price = np;
   m.high = Math.max(m.high, np); m.low = Math.min(m.low, np);
   m.history.push(np);
   if (m.history.length > HISTORY) m.history.splice(0, m.history.length - HISTORY);
   m.updatedAt = new Date().toISOString();
   save(db);
+  return { co, before, price: np, open: m.open, high: m.high, low: m.low, news: newsText };
 }
 
 /* ===================== العمليات (متزامنة) ===================== */
@@ -211,9 +225,35 @@ function opSell(g, u, input, qtyText) {
   return { co: f.co, qty, price, total, pl, balance: gt.acct.balance, ref, idr: gt.idr, left: h.shares || 0 };
 }
 
+// تشغيل/إيقاف إشعار شركة (نفس الاسم مرة ثانية = إيقاف، و"الكل" = إيقاف كل الإشعارات)
+function opToggleAlert(g, u, input) {
+  const db = load();
+  const gt = gate(db, g, u);
+  if (gt.error) return gt;
+  const t = tdb(db);
+  const key = k(g, u);
+  const q = norm(input);
+  if (['الكل', 'كل', 'all'].includes(q)) {
+    const had = t.alerts[key]?.syms?.length || 0;
+    delete t.alerts[key];
+    save(db);
+    return { stopAll: true, had, syms: [], idr: gt.idr };
+  }
+  const f = findCompany(input);
+  if (f.error) return f;
+  const cur = t.alerts[key] || { userId: u, guildId: g, syms: [], fails: 0 };
+  const on = !cur.syms.includes(f.co.sym);
+  cur.syms = on ? [...cur.syms, f.co.sym] : cur.syms.filter(s => s !== f.co.sym);
+  cur.fails = 0;
+  if (cur.syms.length) t.alerts[key] = cur; else delete t.alerts[key];
+  save(db);
+  return { co: f.co, on, syms: cur.syms, price: t.market[f.co.sym].price, m: t.market[f.co.sym], idr: gt.idr };
+}
+
 // يستخدمه نظام حذف الشخصية: المحفظة تنحذف مع الحساب البنكي
 function closePortfolioSync(db, guildId, userId) {
   const t = tdb(db);
+  delete t.alerts[k(guildId, userId)]; // وإشعارات الأسهم
   const pf = t.portfolios[k(guildId, userId)];
   if (!pf) return null;
   delete t.portfolios[k(guildId, userId)];
@@ -235,6 +275,7 @@ function menuRow() {
         { label: 'بيع أسهم', value: 'sell', description: 'بع أسهمك بسعر السوق الحالي' },
         { label: 'عرض أسعار الشركات', value: 'prices', description: 'لوحة الأسعار الحالية مع الرسم البياني' },
         { label: 'عرض محفظتي', value: 'portfolio', description: 'أسهمك وأرباحك وخسائرك' },
+        { label: 'تشغيل إشعار تداول', value: 'alert', description: 'يوصلك سعر سهم الشركة على الخاص (اكتبها مرة ثانية لإيقافها)' },
         { label: 'إعادة الاختيار', value: 'reset', description: 'ارجع القائمة لوضعها الأول' },
       ),
   );
@@ -251,6 +292,7 @@ function panelEmbed(hasBanner) {
     '> ◆ **بيع أسهم**: اكتب اسم الشركة والكمية (أو `الكل`)',
     '> ◆ **عرض أسعار الشركات**: لوحة الأسعار والرسم البياني',
     '> ◆ **عرض محفظتي**: أسهمك والربح والخسارة',
+    '> ◆ **تشغيل إشعار تداول**: سعر السهم يوصلك على الخاص، وتقدر تختار أكثر من شركة',
     '',
     '**الشركات المدرجة:**',
     ...COMPANIES.map(c => `> ${c.sym} | ${c.ar}`),
@@ -269,6 +311,30 @@ function modal(id, title, qtyLabel, qtyPh) {
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel(qtyLabel)
       .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12).setPlaceholder(qtyPh)),
   );
+}
+
+function alertModal() {
+  return new ModalBuilder().setCustomId('td_alert').setTitle('إشعار تداول').addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('company').setLabel('اسم الشركة (أو الكل لإيقاف الكل)')
+      .setStyle(TextInputStyle.Short).setRequired(true).setMinLength(2).setMaxLength(40).setPlaceholder('ARM / DRD / DRT / AAPL')),
+  );
+}
+
+function alertEmbed(co, m, news) {
+  const diff = m.price - m.prev, day = m.price - m.open;
+  return tcard([
+    '# __Price Alert__',
+    '## __إشعار سعر السهم__',
+    LINE,
+    `**${co.ar}** (${co.sym})`,
+    `سعر السهم الآن: **${money(m.price)}**`,
+    LINE,
+  ].join('\n'), [
+    { name: 'آخر تغير', value: `${diff >= 0 ? '▲' : '▼'} ${signed(diff)} (${pctText(diff, m.price - diff)})`, inline: true },
+    { name: 'التغير اليوم', value: pctText(day, m.open), inline: true },
+    { name: 'أعلى / أدنى اليوم', value: `${fmt(m.high)} / ${fmt(m.low)}`, inline: true },
+    ...(news ? [{ name: 'خبر', value: news }] : []),
+  ]).setFooter({ text: 'DRF SYSTEM | لإيقاف الإشعار: تشغيل إشعار تداول ثم اكتب اسم الشركة مرة ثانية' });
 }
 
 function newsLines(t, n = 3) {
@@ -328,6 +394,8 @@ function portfolioEmbed(t, gt, pf) {
     { name: 'إجمالي ثروتك', value: money(gt.acct.balance + value), inline: true },
     { name: '\u200b', value: '\u200b', inline: true },
     ...fields,
+    ...((t.alerts[k(gt.acct.guildId, gt.acct.userId)]?.syms?.length)
+      ? [{ name: 'إشعاراتي', value: t.alerts[k(gt.acct.guildId, gt.acct.userId)].syms.join(' | ') }] : []),
   ]);
 }
 
@@ -440,11 +508,52 @@ async function updateBoards() {
   } finally { updating = false; }
 }
 
+/* ===================== إشعارات الأسعار على الخاص ===================== */
+let notifying = false;
+
+async function notifyAlerts(info) {
+  if (!clientRef || !info || notifying) return;
+  notifying = true;
+  try {
+    const db = load();
+    const t = tdb(db);
+    const m = t.market[info.co.sym];
+    const subs = Object.entries(t.alerts).filter(([, a]) => a.syms.includes(info.co.sym));
+    const dead = []; // مشتركين ما عاد يستاهلون (هوية/حساب انحذف أو الخاص مقفل)
+    const ok = new Set(), fail = new Set();
+    for (const [key, a] of subs) {
+      const idr = db.ids[key], acct = bank.api.bankDb(db).accounts[key];
+      if (!idr || idr.status !== 'accepted' || !acct) { dead.push(key); continue; }
+      try {
+        const u = await clientRef.users.fetch(a.userId);
+        await u.send({ embeds: [alertEmbed(info.co, m, info.news)] });
+        ok.add(key);
+      } catch { fail.add(key); }
+      await new Promise(r => setTimeout(r, 250)); // نخفف الضغط على ديسكورد
+    }
+    if (dead.length || ok.size || fail.size) {
+      const fresh = load(); const ft = tdb(fresh);
+      for (const key of dead) delete ft.alerts[key];
+      for (const key of ok) if (ft.alerts[key]) ft.alerts[key].fails = 0;
+      for (const key of fail) {
+        const a = ft.alerts[key]; if (!a) continue;
+        a.fails = (a.fails || 0) + 1;
+        if (a.fails >= 3) delete ft.alerts[key]; // الخاص مقفل: نوقف الإشعارات
+      }
+      save(fresh);
+    }
+  } finally { notifying = false; }
+}
+
 function start(client) {
   clientRef = client;
   const db = load(); tdb(db); save(db); // نتأكد إن السوق موجود
   setInterval(async () => {
-    try { tick(); await updateBoards(); } catch (e) { console.error('خطأ بحركة السوق:', e); }
+    try {
+      const info = tick();
+      await updateBoards().catch(e => console.error('لوحة الأسعار:', e.message));
+      await notifyAlerts(info);
+    } catch (e) { console.error('خطأ بحركة السوق:', e); }
   }, TICK_MS);
   console.log('سوق الأسهم شغال (تحديث كل 30 ثانية)');
 }
@@ -516,6 +625,11 @@ async function handleMenu(i) {
     return i.reply({ embeds: [portfolioEmbed(t, gt, pf)], flags: EPH });
   }
 
+  if (choice === 'alert') {
+    resetMenu();
+    return i.showModal(alertModal());
+  }
+
   if (choice === 'buy' || choice === 'sell') {
     resetMenu();
     if (!pf) return i.reply({ embeds: [errEmbed('ما عندك **محفظة** بعد.\nاختر **عرض محفظتي** من القائمة وأنشئ محفظتك أول.')], flags: EPH });
@@ -530,6 +644,44 @@ async function handleCreatePortfolio(i) {
   if (r.error) return i.update({ embeds: [errEmbed(r.error)], components: [] });
   await i.update({ embeds: [portfolioEmbed(r.t, r.gt, r.pf)], components: [] });
   return blog(i.guild, 'إنشاء محفظة تداول', [{ name: 'العميل', value: `<@${i.user.id}>\n${r.gt.idr.name}`, inline: true }]);
+}
+
+async function handleAlert(i) {
+  await i.deferReply({ flags: EPH });
+  const r = opToggleAlert(i.guild.id, i.user.id, i.fields.getTextInputValue('company'));
+  if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
+
+  if (r.stopAll) {
+    return i.editReply({ embeds: [tcard(`# __Alerts Off__\n## __تم إيقاف كل الإشعارات__\n${LINE}\n${r.had ? `تم إيقاف **${r.had}** إشعار.` : 'ما كان عندك إشعارات شغالة.'}\n${LINE}`)] });
+  }
+
+  if (r.on) {
+    // نجرب نرسل لك أول إشعار فوراً عشان نتأكد إن الخاص مفتوح
+    try {
+      await i.user.send({ embeds: [alertEmbed(r.co, r.m, null)] });
+    } catch {
+      opToggleAlert(i.guild.id, i.user.id, r.co.sym); // نرجع نلغي التشغيل
+      return i.editReply({ embeds: [errEmbed('ما قدرت أرسل لك بالخاص. افتح الرسائل الخاصة من إعدادات الخصوصية وجرب مرة ثانية.')] });
+    }
+  }
+
+  await i.editReply({
+    embeds: [tcard([
+      r.on ? '# __Alert On__' : '# __Alert Off__',
+      r.on ? '## __تم تشغيل إشعار التداول__' : '## __تم إيقاف إشعار التداول__',
+      LINE,
+      `عزيزي العميل **${r.idr.name}**،`,
+      r.on ? `راح يوصلك سعر سهم **${r.co.ar}** على الخاص كل ما تغير.` : `تم إيقاف إشعارات **${r.co.ar}**.`,
+      '',
+      `**شركاتك المتابعة:** ${r.syms.length ? r.syms.join(' | ') : 'لا يوجد'}`,
+      LINE,
+      '__تقدر تتابع أكثر من شركة. اكتب اسم شركة شغالة مرة ثانية لإيقافها، أو اكتب الكل__',
+    ].join('\n'))],
+  });
+  return blog(i.guild, r.on ? 'تداول | تشغيل إشعار سهم' : 'تداول | إيقاف إشعار سهم', [
+    { name: 'العميل', value: `<@${i.user.id}>\n${r.idr.name}`, inline: true },
+    { name: 'الشركة', value: `${r.co.sym} | ${r.co.ar}`, inline: true },
+  ]);
 }
 
 async function handleOrder(i) {
@@ -574,10 +726,11 @@ async function handle(i) {
   if (i.isStringSelectMenu() && i.customId === 'td_menu') { await handleMenu(i); return true; }
   if (i.isButton() && i.customId === 'td_create') { await handleCreatePortfolio(i); return true; }
   if (i.isModalSubmit() && (i.customId === 'td_buy' || i.customId === 'td_sell')) { await handleOrder(i); return true; }
+  if (i.isModalSubmit() && i.customId === 'td_alert') { await handleAlert(i); return true; }
   return false;
 }
 
 module.exports = {
   commands, handle, start, closePortfolioSync,
-  _t: { tick, tdb, opBuy, opSell, opCreatePortfolio, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
+  _t: { setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
 };

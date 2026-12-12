@@ -18,7 +18,7 @@ const BANNED_NAMES = ['دربحه', 'دربحة', 'خاروش', 'كافح']; // 
 const DM_TIMEOUT = 5 * 60 * 1000;
 
 /* ===================== التخزين ===================== */
-const { DATA_DIR, DATA_FILE, IMG_DIR, load, save, banner, sessions: activeSessions } = require('./store');
+const { DATA_DIR, DATA_FILE, IMG_DIR, REVIEW_PING, load, save, banner, sessions: activeSessions } = require('./store');
 const identity = require('./identity');
 const bank = require('./bank');
 const activation = require('./activation');
@@ -408,6 +408,7 @@ async function runQuestions(user, guild, dm) {
   // التقديم: إمبيد + سلكت مينو (قبول / رفض / إعادة اختيار) وبس
   const rec = { userId: user.id, guildId: guild.id, name, age, birth, ambition, birthplace, roblox, status: 'pending', reviewMessageId: null };
   const sent = await channel.send({
+    ...REVIEW_PING, // منشن للإدارة
     embeds: [charEmbed(rec)],
     files: [new AttachmentBuilder(imgPath(guild.id, user.id), { name: 'character.png' })],
     components: [reviewRow(user.id)],
@@ -549,7 +550,7 @@ client.on('interactionCreate', async interaction => {
       const embed = delEmbed(rec);
       if (files.length) embed.setImage('attachment://character.png');
       try {
-        await ch.send({ embeds: [embed], files, components: [delReviewRow(interaction.user.id)] });
+        await ch.send({ ...REVIEW_PING, embeds: [embed], files, components: [delReviewRow(interaction.user.id)] });
       } catch (e) {
         console.error('فشل إرسال طلب الحذف:', e);
         const f = load();
@@ -602,7 +603,7 @@ client.on('interactionCreate', async interaction => {
             .setDescription(`**تم حذف شخصيتك.**${hadId ? '\nوتم حذف **هويتك** معها لأنها مربوطة بالشخصية.' : ''}${closedAcct ? '\nوتم إغلاق **حسابك البنكي** لأنه مربوط بهويتك.' : ''}\n\nتقدر تسوي شخصية جديدة من **إنشاء شخصية**.`)
             .setFooter(FOOTER)],
         }).catch(() => {});
-        return interaction.editReply({ embeds: [delEmbed(rec, `**تم قبول الحذف** بواسطة ${interaction.user}`)], components: [] });
+        return interaction.editReply({ content: '', embeds: [delEmbed(rec, `**تم قبول الحذف** بواسطة ${interaction.user}`)], components: [] });
       }
 
       if (choice === 'reject') {
@@ -616,7 +617,7 @@ client.on('interactionCreate', async interaction => {
             .setFooter(FOOTER)],
         }).catch(() => {});
         const shown = { ...rec, deletion: { reason } };
-        return interaction.editReply({ embeds: [delEmbed(shown, `**تم رفض الحذف** بواسطة ${interaction.user}`)], components: [] });
+        return interaction.editReply({ content: '', embeds: [delEmbed(shown, `**تم رفض الحذف** بواسطة ${interaction.user}`)], components: [] });
       }
     }
 
@@ -700,7 +701,7 @@ client.on('interactionCreate', async interaction => {
       const embed = EmbedBuilder.from(interaction.message.embeds[0])
         .setColor(COLOR)
         .setDescription(`**تم الرفض** بواسطة ${interaction.user}\n**السبب:** ${reason}`);
-      return interaction.editReply({ embeds: [embed], components: [] });
+      return interaction.editReply({ content: '', embeds: [embed], components: [] });
     }
   } catch (err) {
     console.error(err);

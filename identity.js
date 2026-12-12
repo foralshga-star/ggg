@@ -6,7 +6,7 @@ const {
   EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle,
   AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags,
 } = require('discord.js');
-const { load, save, IMG_DIR, banner, sessions } = require('./store');
+const { REVIEW_PING, load, save, IMG_DIR, banner, sessions } = require('./store');
 const { renderIdCard } = require('./card');
 
 const COLOR = 0x808080; // رصاصي
@@ -328,6 +328,7 @@ async function runQuestions(user, guild, dm) {
 
   const rec = { userId: user.id, guildId: guild.id, name: c.name, age: c.age, birth: c.birth, birthplace: c.birthplace, blood, status: 'pending' };
   await channel.send({
+    ...REVIEW_PING, // منشن للإدارة
     embeds: [appEmbed(rec, '**تم التحقق:** البيانات مطابقة للشخصية المقبولة.')],
     files: [new AttachmentBuilder(facePath(guild.id, user.id), { name: 'face.png' })],
     components: [reviewRow(user.id)],
@@ -485,7 +486,7 @@ async function handle(interaction, client) {
         delete db.ids[kk];
         save(db);
         removeFiles(g.id, userId);
-        await interaction.editReply({ embeds: [appEmbed(rec, '**تم إلغاء التقديم تلقائياً:** صاحب الهوية ما عنده شخصية مقبولة مطابقة.')], components: [] });
+        await interaction.editReply({ content: '', embeds: [appEmbed(rec, '**تم إلغاء التقديم تلقائياً:** صاحب الهوية ما عنده شخصية مقبولة مطابقة.')], components: [] });
         await user?.send('تم إلغاء تقديم هويتك لأن شخصيتك غير موجودة أو غير مطابقة. سو شخصية أول ثم قدّم على الهوية.').catch(() => {});
         return true;
       }
@@ -507,7 +508,7 @@ async function handle(interaction, client) {
         files: [await cardFile(rec)],
       }).catch(() => {});
 
-      await interaction.editReply({ embeds: [appEmbed(rec, `**تم القبول** بواسطة ${interaction.user}\nرقم الهوية: \`${rec.idNumber}\``)], components: [] });
+      await interaction.editReply({ content: '', embeds: [appEmbed(rec, `**تم القبول** بواسطة ${interaction.user}\nرقم الهوية: \`${rec.idNumber}\``)], components: [] });
       return true;
     }
 
@@ -521,7 +522,7 @@ async function handle(interaction, client) {
           .setDescription('**تم رفضك.**')
           .setFooter(FOOTER)],
       }).catch(() => {});
-      await interaction.editReply({ embeds: [appEmbed(rec, `**تم الرفض** بواسطة ${interaction.user}`)], components: [] });
+      await interaction.editReply({ content: '', embeds: [appEmbed(rec, `**تم الرفض** بواسطة ${interaction.user}`)], components: [] });
       return true;
     }
   }

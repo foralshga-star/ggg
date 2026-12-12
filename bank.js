@@ -5,7 +5,7 @@ const {
   ModalBuilder, TextInputBuilder, TextInputStyle, AttachmentBuilder, SlashCommandBuilder,
   PermissionFlagsBits, ChannelType, MessageFlags,
 } = require('discord.js');
-const { load, save, banner } = require('./store');
+const { REVIEW_PING, load, save, banner } = require('./store');
 
 /* ===================== الإعدادات ===================== */
 const COLOR = 0x808080; // رصاصي (نفس ألوان باقي الأنظمة)
@@ -750,7 +750,7 @@ async function handleCustomerModal(i, client) {
     if (r.error) return respond(i, errEmbed(r.error));
     try {
       const ch = await g.channels.fetch(r.channelId);
-      const sent = await ch.send({ embeds: [loanEmbed(r.loan, r.idr, r.acct)], components: [loanRow(r.loan.id)] });
+      const sent = await ch.send({ ...REVIEW_PING, embeds: [loanEmbed(r.loan, r.idr, r.acct)], components: [loanRow(r.loan.id)] });
       const db = load(); const l = bankDb(db).loans[r.loan.id];
       if (l) { l.messageId = sent.id; save(db); }
     } catch (e) {
@@ -814,7 +814,7 @@ async function handleLoanReview(i, client) {
       { name: 'رصيدك الحالي', value: money(r.acct.balance), inline: true },
     ]);
     await dmUser(client, r.loan.userId, dm);
-    await i.editReply({ embeds: [loanEmbed(r.loan, idr, r.acct, `**تم القبول** بواسطة ${i.user}\nتم إيداع المبلغ في حساب العميل.`)], components: [] });
+    await i.editReply({ content: '', embeds: [loanEmbed(r.loan, idr, r.acct, `**تم القبول** بواسطة ${i.user}\nتم إيداع المبلغ في حساب العميل.`)], components: [] });
     await blog(g, 'قبول قرض', [
       { name: 'العميل', value: `<@${r.loan.userId}>\n${name}`, inline: true }, { name: 'المبلغ', value: money(r.loan.amount), inline: true },
       { name: 'بواسطة', value: `${i.user}`, inline: true }, { name: 'رقم الطلب', value: `\`${r.loan.id}\``, inline: true },
@@ -830,7 +830,7 @@ async function handleLoanReview(i, client) {
       LINE,
     ].join('\n'), [{ name: 'رقم الطلب', value: `\`${r.loan.id}\``, inline: true }]);
     await dmUser(client, r.loan.userId, dm);
-    await i.editReply({ embeds: [loanEmbed(r.loan, idr, r.acct, `**تم الرفض** بواسطة ${i.user}`)], components: [] });
+    await i.editReply({ content: '', embeds: [loanEmbed(r.loan, idr, r.acct, `**تم الرفض** بواسطة ${i.user}`)], components: [] });
     await blog(g, 'رفض قرض', [
       { name: 'العميل', value: `<@${r.loan.userId}>\n${name}`, inline: true }, { name: 'المبلغ', value: money(r.loan.amount), inline: true },
       { name: 'بواسطة', value: `${i.user}`, inline: true }, { name: 'رقم الطلب', value: `\`${r.loan.id}\``, inline: true },

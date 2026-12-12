@@ -34,4 +34,7 @@ function banner(file) {
   return fs.existsSync(r) ? r : null;
 }
 
-module.exports = { banner, DATA_DIR, DATA_FILE, IMG_DIR, load, save, sessions };
+// منشن للإدارة مع كل تقديم جديد في رومات المراجعة (البوت يحتاج صلاحية Mention Everyone)
+const REVIEW_PING = { content: '@everyone', allowedMentions: { parse: ['everyone'] } };
+
+module.exports = { REVIEW_PING, banner, DATA_DIR, DATA_FILE, IMG_DIR, load, save, sessions };

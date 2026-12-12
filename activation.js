@@ -4,7 +4,7 @@ const {
   ModalBuilder, TextInputBuilder, TextInputStyle, AttachmentBuilder, SlashCommandBuilder,
   PermissionFlagsBits, ChannelType, MessageFlags,
 } = require('discord.js');
-const { load, save, banner, sessions } = require('./store');
+const { REVIEW_PING, load, save, banner, sessions } = require('./store');
 
 /* ===================== الإعدادات ===================== */
 const COLOR = 0x808080; // رصاصي
@@ -293,6 +293,7 @@ async function runQuestions(user, guild, dm) {
   };
   const channel = await guild.channels.fetch(st.requestChannel);
   const sent = await channel.send({
+    ...REVIEW_PING, // منشن للإدارة
     embeds: [appEmbed(rec, null, !!roblox.image)],
     files: roblox.image ? [new AttachmentBuilder(roblox.image, { name: 'roblox.png' })] : [],
     components: [reviewRow(user.id)],
@@ -422,7 +423,7 @@ async function handleReview(i, client) {
   }).catch(() => {});
 
   const status = `**تم القبول** بواسطة ${i.user}${warns.length ? `\n${warns.map(w => `> تنبيه: ${w}`).join('\n')}` : ''}`;
-  return i.editReply({ embeds: [appEmbed(rec, status, hasImage(i))], components: [] });
+  return i.editReply({ content: '', embeds: [appEmbed(rec, status, hasImage(i))], components: [] });
 }
 
 const hasImage = i => !!i.message?.embeds?.[0]?.image;
@@ -448,6 +449,7 @@ async function handleReject(i, client) {
   }).catch(() => {});
 
   return i.editReply({
+    content: '',
     embeds: [appEmbed(rec, `**تم الرفض** بواسطة ${i.user}\n**السبب:** ${reason}`, hasImage(i))],
     components: [],
   });
