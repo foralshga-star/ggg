@@ -21,6 +21,7 @@ const DM_TIMEOUT = 5 * 60 * 1000;
 const { DATA_DIR, DATA_FILE, IMG_DIR, load, save, banner, sessions: activeSessions } = require('./store');
 const identity = require('./identity');
 const bank = require('./bank');
+const activation = require('./activation');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
@@ -56,7 +57,7 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands);
+].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands);
 
 /* ===================== واجهات ===================== */
 function panelRow() {
@@ -427,6 +428,7 @@ client.on('interactionCreate', async interaction => {
   try {
     if (await identity.handle(interaction, client)) return;
     if (await bank.handle(interaction, client)) return;
+    if (await activation.handle(interaction, client)) return;
 
     /* ---- أوامر سلاش ---- */
     if (interaction.isChatInputCommand()) {

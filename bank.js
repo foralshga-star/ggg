@@ -40,9 +40,6 @@ const commands = [
   adminOnly(new SlashCommandBuilder().setName('تحديد-روم-طلبات-القروض')
     .setDescription('تحديد الروم اللي تنرسل فيه طلبات القروض')
     .addChannelOption(o => o.setName('الروم').setDescription('روم طلبات القروض').setRequired(true).addChannelTypes(ChannelType.GuildText))),
-  adminOnly(new SlashCommandBuilder().setName('تحديد-من-يقدر-يقبل-القروض')
-    .setDescription('تحديد الرتبة اللي تقدر تقبل وترفض القروض')
-    .addRoleOption(o => o.setName('الرتبة').setDescription('رتبة مراجعي القروض').setRequired(true))),
   adminOnly(new SlashCommandBuilder().setName('ارسال-ايمبيد-تحكم-الماليه')
     .setDescription('إرسال لوحة تحكم المالية للرتبة المحددة')
     .addRoleOption(o => o.setName('الرتبة').setDescription('الرتبة اللي لها صلاحية لوحة المالية').setRequired(true))
@@ -175,6 +172,8 @@ function finPanelEmbed(roleId, hasBanner) {
     '> ◆ **إضافة فلوس** / **إزالة فلوس**',
     '> ◆ **إيقاف خدمات** / **فتح خدمات**',
     '> ◆ **تصفير حساب**',
+    '',
+    '__قبول ورفض القروض لهذي الرتبة فقط__',
     LINE,
     '__كل إجراء ينسجل في لوق البنك__',
   ].join('\n'));
@@ -541,7 +540,8 @@ function loanEmbed(loan, idr, acct, statusText) {
 
 /* ===================== التفاعلات ===================== */
 const canFin = (member, roleId) => member.permissions.has(PermissionFlagsBits.Administrator) || member.roles.cache.has(roleId);
-const canLoan = (member, st) => member.permissions.has(PermissionFlagsBits.Administrator) || (st?.loanRole && member.roles.cache.has(st.loanRole));
+// القروض: ما أحد يقبلها أو يرفضها إلا رتبة المالية (اللي انحددت بلوحة تحكم المالية)، حتى الأدمن
+const canLoan = (member, st) => !!st?.financeRole && member.roles.cache.has(st.financeRole);
 
 async function sendPanel(i, build, components) {
   const ch = i.options.getChannel('الروم') || i.channel;
@@ -566,6 +566,8 @@ async function handleCommand(i) {
       return true;
     case 'ارسال-ايمبيد-تحكم-الماليه': {
       const role = i.options.getRole('الرتبة');
+      const db = load(); const b = bankDb(db);
+      b.settings[g.id] = { ...b.settings[g.id], financeRole: role.id }; save(db); // رتبة المالية = الوحيدة اللي تتحكم بالقروض
       await sendPanel(i, hb => finPanelEmbed(role.id, hb), [finRow(role.id)]); return true;
     }
     case 'تحديد-روم-طلبات-القروض': {
@@ -573,12 +575,6 @@ async function handleCommand(i) {
       const db = load(); const b = bankDb(db);
       b.settings[g.id] = { ...b.settings[g.id], loanChannel: ch.id }; save(db);
       await i.reply({ content: `تم تحديد ${ch} كروم طلبات القروض.`, flags: EPH }); return true;
-    }
-    case 'تحديد-من-يقدر-يقبل-القروض': {
-      const role = i.options.getRole('الرتبة');
-      const db = load(); const b = bankDb(db);
-      b.settings[g.id] = { ...b.settings[g.id], loanRole: role.id }; save(db);
-      await i.reply({ content: `تم تحديد ${role} كرتبة تقدر تقبل وترفض القروض.`, flags: EPH }); return true;
     }
     case 'تحديد-روم-لوق-البنك': {
       const ch = i.options.getChannel('الروم');
@@ -778,7 +774,11 @@ async function handleLoanReview(i, client) {
   const g = i.guild;
   const loanId = i.customId.split(':')[1];
   const st = bankDb(load()).settings[g.id];
-  if (!canLoan(i.member, st)) return i.reply({ embeds: [errEmbed('ما عندك صلاحية قبول أو رفض القروض.')], flags: EPH });
+  if (!canLoan(i.member, st)) {
+    return i.reply({ embeds: [errEmbed(st?.financeRole
+      ? 'قبول القروض ورفضها **لرتبة المالية فقط**.'
+      : 'لسه ما انحدد رتبة المالية. أرسل لوحة المالية بالأمر `/ارسال-ايمبيد-تحكم-الماليه` أول.')], flags: EPH });
+  }
   const choice = i.values[0];
   if (choice === 'reset') return i.update({ components: [loanRow(loanId)] });
 
