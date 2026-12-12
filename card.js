@@ -1,5 +1,14 @@
 // توليد صورة الهوية (مملكة دريفت تايم) من SVG
 const path = require('path');
+const fs = require('fs');
+
+// يدور على الملف داخل المجلد، وإذا ما لقاه يدور عليه بجذر المشروع (لو انرفع بدون مجلدات)
+function findFile(dir, name) {
+  const a = path.join(__dirname, dir, name);
+  if (fs.existsSync(a)) return a;
+  const b = path.join(__dirname, name);
+  return fs.existsSync(b) ? b : a;
+}
 
 const W = 1000, H = 640;
 const esc = s => String(s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
@@ -93,7 +102,7 @@ async function renderIdCard(rec, faceBuf) {
   const svg = buildSvg(rec, face);
   const resvg = new Resvg(svg, {
     font: {
-      fontFiles: [path.join(__dirname, 'fonts', 'DejaVuSans.ttf'), path.join(__dirname, 'fonts', 'DejaVuSans-Bold.ttf')],
+      fontFiles: [findFile('fonts', 'DejaVuSans.ttf'), findFile('fonts', 'DejaVuSans-Bold.ttf')],
       loadSystemFonts: false,
       defaultFontFamily: 'DejaVu Sans',
     },

@@ -29,7 +29,9 @@ const sessions = new Set();
 // صور البنرات داخل مجلد assets (استبدل الملفات بصورك بنفس الاسم)
 function banner(file) {
   const p = path.join(__dirname, 'assets', file);
-  return fs.existsSync(p) ? p : null;
+  if (fs.existsSync(p)) return p;
+  const r = path.join(__dirname, file); // لو انرفعت الصورة بجذر المشروع
+  return fs.existsSync(r) ? r : null;
 }
 
 module.exports = { banner, DATA_DIR, DATA_FILE, IMG_DIR, load, save, sessions };

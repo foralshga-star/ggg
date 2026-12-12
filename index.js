@@ -20,6 +20,7 @@ const DM_TIMEOUT = 5 * 60 * 1000;
 /* ===================== التخزين ===================== */
 const { DATA_DIR, DATA_FILE, IMG_DIR, load, save, banner, sessions: activeSessions } = require('./store');
 const identity = require('./identity');
+const bank = require('./bank');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
@@ -55,7 +56,7 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-].concat(identity.commands).map(c => c.toJSON());
+].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands);
 
 /* ===================== واجهات ===================== */
 function panelRow() {
@@ -425,6 +426,7 @@ async function runQuestions(user, guild, dm) {
 client.on('interactionCreate', async interaction => {
   try {
     if (await identity.handle(interaction, client)) return;
+    if (await bank.handle(interaction, client)) return;
 
     /* ---- أوامر سلاش ---- */
     if (interaction.isChatInputCommand()) {
@@ -579,6 +581,7 @@ client.on('interactionCreate', async interaction => {
         const idRole = db.idSettings[g.id]?.acceptedRole;
         delete db.chars[k];
         delete db.ids[k]; // الهوية مربوطة بالشخصية، تنحذف معها
+        const closedAcct = bank.closeAccountSync(db, g.id, userId); // والحساب البنكي كذلك
         save(db);
         fs.rmSync(imgPath(g.id, userId), { force: true });
         identity.removeFiles(g.id, userId);
@@ -587,10 +590,11 @@ client.on('interactionCreate', async interaction => {
           if (st?.acceptedRole) await m.roles.remove(st.acceptedRole).catch(() => {});
           if (hadId && idRole) await m.roles.remove(idRole).catch(() => {});
         }
+        if (closedAcct) await bank.logAccountClosed(g, closedAcct, rec.name, interaction.user);
         await user?.send({
           embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
             .setTitle('تم قبول طلب حذف شخصيتك')
-            .setDescription(`**تم حذف شخصيتك.**${hadId ? '\nوتم حذف **هويتك** معها لأنها مربوطة بالشخصية.' : ''}\n\nتقدر تسوي شخصية جديدة من **إنشاء شخصية**.`)
+            .setDescription(`**تم حذف شخصيتك.**${hadId ? '\nوتم حذف **هويتك** معها لأنها مربوطة بالشخصية.' : ''}${closedAcct ? '\nوتم إغلاق **حسابك البنكي** لأنه مربوط بهويتك.' : ''}\n\nتقدر تسوي شخصية جديدة من **إنشاء شخصية**.`)
             .setFooter(FOOTER)],
         }).catch(() => {});
         return interaction.editReply({ embeds: [delEmbed(rec, `**تم قبول الحذف** بواسطة ${interaction.user}`)], components: [] });
