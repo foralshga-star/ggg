@@ -28,6 +28,9 @@ const EPH = MessageFlags.Ephemeral;
 const FOUNDER_SHARE = 0.75;  // نصيب مؤسس الشركة من قيمة كل شراء لأسهم شركته
 // شركات ترتفع أكثر من المعتاد (احتمال صعود أعلى + حركة صعود أقوى + نزول أخف)
 const BOOSTED = { DTN: { pUp: 0, up: 1.0, down: 0.95, news: 0.02, drift: 0.002 } }; // غيّر drift لتقوية/تخفيف ارتفاع DTN
+const COMPANY_TAX = 250000;            // ضريبة الدولة على الشركة الكبيرة (تنضاف لضرائب صاحبها)
+const COMPANY_TAX_PRICE = 100000;      // الشركة اللي سعر سهمها وصل هذا الرقم أو أكثر
+const COMPANY_TAX_EARNINGS = 100000;   // أو اللي إيراداتها (شراء الناس + قسمة الارتفاع) وصلت هذا الرقم أو أكثر
 const MAX_COMPANIES = 12;     // أقصى عدد شركات بالسوق
 const START_PRICE = 100;      // سعر البداية لكل سهم
 const MIN_PRICE = 10;         // أقل سعر للسهم
@@ -281,7 +284,7 @@ function opBuy(g, u, input, qtyText) {
       pushTx(oacct, { type: 'company_income', amount: pay, ref, note: `${fmt(qty)} × ${reg.sym} @ ${fmt(price)}` });
       const tax = bank.api.addTax(oacct, pay); // الإيراد ربح فعليه ضريبة الدولة
       reg.revenue = (reg.revenue || 0) + pay;
-      founder = { userId: reg.owner, pay, tax };
+      founder = { userId: reg.owner, pay, tax, balance: oacct.balance };
     }
   }
   pf.log.unshift({ type: 'buy', sym: f.co.sym, qty, price, total, at: new Date().toISOString() });
@@ -690,7 +693,8 @@ function ownerPanel(t, last) {
   const row = new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder().setCustomId('own_pick').setPlaceholder('اختر الشركة').addOptions(
       [{ label: 'إرسال رسالة', value: '__dm', description: 'رسالة مزخرفة بالخاص لأي شخص' },
-        ...cos.slice(0, 24).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
+        { label: 'ضرائب شركات', value: '__tax', description: `فرض ${fmt(COMPANY_TAX)} ضريبة على الشركات الكبيرة` },
+        ...cos.slice(0, 23).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
   return { embeds: [e], components: [row] };
 }
 
@@ -714,12 +718,99 @@ async function handleOwnerPick(i) {
         .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1800)),
     ));
   }
+  if (i.values[0] === '__tax') {
+    const db0 = load(); const t0 = tdb(db0);
+    const list = taxableCompanies(db0, t0);
+    if (!list.length) return i.update(ownerPanel(t0, 'ضرائب شركات: ما فيه شركة مؤهلة'));
+    return i.reply({
+      embeds: [tcard([
+        '# __Company Tax__', '## __ضرائب الشركات__', LINE,
+        `راح تنفرض ضريبة **${money(COMPANY_TAX)}** على كل شركة من هذي (تنضاف لضرائب صاحبها وعليه يدفعها خلال 24 ساعة وإلا تتجمد خدماته)، ويوصله إشعار بالخاص.`,
+        `**الشروط:** سعر السهم ${fmt(COMPANY_TAX_PRICE)} أو أكثر، أو إيرادات الشركة ${fmt(COMPANY_TAX_EARNINGS)} أو أكثر.`,
+        LINE,
+      ].join('\n'), list.map(x => ({
+        name: `${x.reg.sym} | ${x.reg.ar}`,
+        value: `السعر: **${fmt(x.price)}**\nالإيرادات: **${fmt(x.earnings)}**\nالسبب: ${[x.byPrice && 'سعر السهم', x.byEarn && 'الإيرادات'].filter(Boolean).join(' + ')}`,
+        inline: true,
+      })))],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('own_taxok').setLabel(`تأكيد الفرض (${list.length} شركة)`).setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('own_taxno').setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
+      )],
+    });
+  }
   const db = load(); const t = tdb(db);
   const co = COMPANIES.find(c => c.sym === i.values[0]);
   if (!co) return i.update(ownerPanel(t));
   return i.showModal(new ModalBuilder().setCustomId(`own_set:${co.sym}`).setTitle(`سعر ${co.sym}`.slice(0, 45)).addComponents(
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('price').setLabel('السعر الجديد (رقم أو +10% أو -5%)')
       .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15).setPlaceholder(`الحالي: ${fmt(t.market[co.sym].price)}`))));
+}
+
+/* ===================== ضرائب الشركات الكبيرة + إشعار صاحب الشركة بالشراء ===================== */
+function taxableCompanies(db, t) {
+  const b = bank.api.bankDb(db);
+  const out = [];
+  for (const reg of t.companies) {
+    const m = t.market[reg.sym];
+    if (!m || !reg.owner) continue;
+    const earnings = (reg.revenue || 0) + (reg.riseIncome || 0);
+    const byPrice = m.price >= COMPANY_TAX_PRICE, byEarn = earnings >= COMPANY_TAX_EARNINGS;
+    if (!byPrice && !byEarn) continue;
+    const acct = b.accounts[k(reg.guildId, reg.owner)];
+    if (!acct) continue;
+    out.push({ reg, price: m.price, earnings, byPrice, byEarn, acct });
+  }
+  return out;
+}
+
+function applyCompanyTax() {
+  const db = load(); const t = tdb(db);
+  const list = taxableCompanies(db, t);
+  for (const x of list) { bank.api.addTaxFlat(x.acct, COMPANY_TAX); x.reg.taxCharged = (x.reg.taxCharged || 0) + COMPANY_TAX; }
+  if (list.length) save(db);
+  return list.map(x => ({ userId: x.reg.owner, co: x.reg, price: x.price, earnings: x.earnings, byPrice: x.byPrice, byEarn: x.byEarn, taxDue: x.acct.taxDue }));
+}
+
+async function notifyCompanyTax(x) {
+  if (!clientRef) return;
+  const e = tcard([
+    '# __State Tax__',
+    '## __ضريبة الدولة على شركتك__',
+    LINE,
+    `فرضت الدولة ضريبة **${money(COMPANY_TAX)}** على شركتك **${x.co.ar}** (${x.co.sym}) بسبب ${[x.byPrice && `وصول سعر السهم إلى ${fmt(x.price)}`, x.byEarn && `إيرادات الشركة (${fmt(x.earnings)})`].filter(Boolean).join(' و')}.`,
+    `إجمالي ضرائبك المستحقة الحين: **${money(x.taxDue)}**.`,
+    '**ادفعها خلال 24 ساعة من نظام المستثمرين (دفع ضرائب الدولة) وإلا تتجمد حساباتك وخدماتك.**',
+    LINE,
+  ].join('\n'));
+  try { const u = await clientRef.users.fetch(x.userId); await u.send({ embeds: [e] }); } catch { /* الخاص مقفل */ }
+}
+
+async function handleOwnerTaxButton(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  if (i.customId === 'own_taxno') return i.update({ content: 'تم الإلغاء.', embeds: [], components: [] });
+  const res = applyCompanyTax();
+  await i.update({
+    embeds: [tcard(`# __Done__\n## __تم فرض ضرائب الشركات__\n${LINE}\nتم فرض **${money(COMPANY_TAX)}** على **${res.length}** شركة. الإجمالي: **${money(COMPANY_TAX * res.length)}**.\nوصل إشعار لكل صاحب شركة.`)],
+    components: [],
+  });
+  for (const x of res) { await notifyCompanyTax(x); await new Promise(r => setTimeout(r, 300)); }
+}
+
+// يوصل صاحب الشركة إشعار بالخاص لما أحد يشتري من أسهمها وتنزل له فلوس
+async function notifyFounderBuy(r) {
+  if (!clientRef || !r.founder) return;
+  const f = r.founder;
+  const e = tcard([
+    '# __Share Purchase__',
+    '## __أحد اشترى من أسهم شركتك__',
+    LINE,
+    `اشترى **${r.idr.name}** **${fmt(r.qty)}** سهم من **${r.co.ar}** (${r.co.sym}) بسعر **${fmt(r.price)}** للسهم.`,
+    `نزل في حسابك البنكي **${money(f.pay)}** (75% من قيمة الشراء).`,
+    f.tax > 0 ? `ضريبة الدولة المستحقة عليها: **${money(f.tax)}** (ادفعها من نظام المستثمرين خلال 24 ساعة).` : '',
+    LINE,
+  ].filter(Boolean).join('\n'), [{ name: 'رصيدك البنكي', value: money(f.balance), inline: true }, { name: 'قيمة الشراء', value: money(r.total), inline: true }]);
+  try { const u = await clientRef.users.fetch(f.userId); await u.send({ embeds: [e] }); } catch { /* الخاص مقفل */ }
 }
 
 // رسالة مزخرفة بالخاص: بدون أي إشارة للمرسل، العنوان فوق والنص تحته (صامتة: بدون لوق)
@@ -952,6 +1043,7 @@ async function handleOrder(i) {
       LINE,
     ].join('\n'), fields)],
   });
+  if (buy && r.founder) notifyFounderBuy(r).catch(() => {});
   return blog(i.guild, buy ? 'تداول | شراء أسهم' : 'تداول | بيع أسهم', [
     { name: 'العميل', value: `<@${i.user.id}>\n${r.idr.name}`, inline: true },
     { name: 'الشركة', value: `${r.co.sym} | ${r.co.ar}`, inline: true },
@@ -970,11 +1062,12 @@ async function handle(i) {
   if (i.isStringSelectMenu() && i.customId === 'own_pick') { await handleOwnerPick(i); return true; }
   if (i.isModalSubmit() && i.customId.startsWith('own_set:')) { await handleOwnerSet(i); return true; }
   if (i.isModalSubmit() && i.customId === 'own_dm') { await handleOwnerDm(i); return true; }
+  if (i.isButton() && (i.customId === 'own_taxok' || i.customId === 'own_taxno')) { await handleOwnerTaxButton(i); return true; }
   return false;
 }
 
 module.exports = {
   commands, handle, start, closePortfolioSync, handleOwnerMessage,
   api: { addCompany: opAddCompany, portfolioSummary, refreshBoards: () => updateBoards(), COMPANIES, MIN_PRICE, MAX_PRICE, MAX_COMPANIES },
-  _t: { handleOwnerDm, notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
+  _t: { taxableCompanies, applyCompanyTax, notifyFounderBuy, notifyCompanyTax, handleOwnerTaxButton, handleOwnerDm, notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
 };
