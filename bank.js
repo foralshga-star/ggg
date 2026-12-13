@@ -26,9 +26,14 @@ const TX_LABEL = {
   transfer_out: 'تحويل صادر', transfer_in: 'تحويل وارد', deposit: 'إيداع', withdraw: 'سحب',
   loan_in: 'إيداع قرض', admin_add: 'إضافة من الإدارة', admin_remove: 'خصم من الإدارة', zero: 'تصفير الحساب',
   gift: 'هدية من الدولة', distribute: 'توزيع مالي من الدولة', trade_buy: 'شراء أسهم', trade_sell: 'بيع أسهم',
+  loan_pay: 'تسديد قرض', tax_pay: 'دفع ضرائب الدولة', state_fee: 'رسوم الدولة (مستثمر)', invest_out: 'استثمار', invest_in: 'عائد استثمار', company_income: 'إيراد شركتك (أسهم)',
 };
-const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-', gift: '+', distribute: '+', trade_buy: '-', trade_sell: '+' };
+const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-', gift: '+', distribute: '+', trade_buy: '-', trade_sell: '+', loan_pay: '-', tax_pay: '-', state_fee: '-', invest_out: '-', invest_in: '+', company_income: '+' };
 const LOAN_LABEL = { pending: 'قيد المراجعة', accepted: 'مقبول', rejected: 'مرفوض', cancelled: 'ملغي' };
+const TAX_RATE = 0.25;                       // ضريبة الدولة: 25% من كل ربح
+const TAX_GRACE = 24 * 3600 * 1000;          // مهلة دفع الضريبة قبل إيقاف الخدمات
+const LOAN_MIN_MS = 10 * 60 * 1000;          // أقل مدة تسليم للقرض
+const LOAN_MAX_MS = 60 * 24 * 3600 * 1000;   // أقصى مدة تسليم للقرض (60 يوم)
 
 /* ===================== الأوامر ===================== */
 const adminOnly = b => b.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
@@ -214,16 +219,70 @@ function modal(id, title, fields) {
 const idOf = (db, g, u) => db.ids[k(g, u)];
 const nameOf = (db, g, u) => idOf(db, g, u)?.name || 'بدون هوية';
 
+/* ---- القروض والضرائب: التأخير يوقف الخدمات ---- */
+const isActiveLoan = l => l.status === 'accepted' && !l.paidAt;
+const loanRemaining = l => Math.max(0, l.amount - (l.paid || 0));
+const loanOverdue = (l, now = Date.now()) => isActiveLoan(l) && l.dueAt && new Date(l.dueAt).getTime() < now;
+const taxOverdue = (acct, now = Date.now()) => (acct.taxDue || 0) > 0 && !!acct.taxSince && now - new Date(acct.taxSince).getTime() >= TAX_GRACE;
+
+function suspension(b, acct, now = Date.now()) {
+  if (!acct) return null;
+  const loans = Object.values(b.loans).filter(l => l.guildId === acct.guildId && l.userId === acct.userId && loanOverdue(l, now));
+  const tax = taxOverdue(acct, now);
+  return loans.length || tax ? { loans, tax } : null;
+}
+
+function suspendText(sus) {
+  const parts = [];
+  if (sus.loans.length) parts.push(`قرض متأخر عن موعد التسليم (${sus.loans.length})`);
+  if (sus.tax) parts.push('ضرائب الدولة غير مدفوعة');
+  return [
+    `خدماتك **موقوفة** بسبب: ${parts.join(' + ')}.`,
+    sus.loans.length ? 'سدد قرضك من **نظام أبشر** (تسديد قروضي) أو من زر الرسالة اللي وصلتك بالخاص.' : '',
+    sus.tax ? 'ادفع الضرائب من **نظام المستثمرين** (دفع ضرائب الدولة).' : '',
+    'وبعد السداد تنفتح خدماتك تلقائياً.',
+  ].filter(Boolean).join('\n');
+}
+
+function parseDuration(text) {
+  const t = normAr(normDigits(String(text))).replace(/\s+/g, ' ');
+  const dual = { 'يومين': [2, 'يوم'], 'ساعتين': [2, 'ساع'], 'اسبوعين': [2, 'اسبوع'], 'دقيقتين': [2, 'دق'] };
+  let n, unit;
+  const m = t.match(/^(\d+(?:[.,]\d+)?)\s*(\D*)$/);
+  if (m) { n = parseFloat(m[1].replace(',', '.')); unit = m[2].trim() || 'يوم'; }
+  else if (dual[t]) [n, unit] = dual[t];
+  else return { error: 'اكتب مدة التسليم بصيغة مثل: `3 أيام` أو `12 ساعة` أو `90 دقيقة`.' };
+  const UNITS = [[/^(دق|min|m$)/, 60e3, 'دقيقة'], [/^(ساع|س$|h)/, 3600e3, 'ساعة'], [/^(يوم|ايام|d)/, 86400e3, 'يوم'], [/^(اسبوع|اسابيع|w)/, 604800e3, 'أسبوع']];
+  const u = UNITS.find(([re]) => re.test(unit));
+  if (!u || !(n > 0)) return { error: 'اكتب مدة التسليم بصيغة مثل: `3 أيام` أو `12 ساعة` أو `90 دقيقة`.' };
+  const ms = Math.round(n * u[1]);
+  if (ms < LOAN_MIN_MS) return { error: 'أقل مدة تسليم **10 دقايق**.' };
+  if (ms > LOAN_MAX_MS) return { error: 'أقصى مدة تسليم **60 يوم**.' };
+  return { ms, text: `${Number.isInteger(n) ? n : n.toFixed(1)} ${u[2]}` };
+}
+
+// بوابة خفيفة: هوية مقبولة + حساب فقط (للسداد ودفع الضرائب حتى لو الخدمات موقوفة)
+function liteGate(db, g, u) {
+  const idr = idOf(db, g, u);
+  if (!idr || idr.status !== 'accepted') return { error: 'لازم تكون عندك هوية مقبولة.' };
+  const b = bankDb(db);
+  const acct = b.accounts[k(g, u)];
+  if (!acct) return { error: 'ما عندك **حساب بنكي**.' };
+  return { b, acct, idr };
+}
+
 // بوابة الاستخدام: هوية مقبولة + حساب + غير موقوف
 function gate(db, g, u, { needAccount = true } = {}) {
   const idr = idOf(db, g, u);
-  if (!idr) return { error: 'الخدمات المصرفية **لأصحاب الهويات فقط**.\nسوّ هوية أول من نظام الهويات ثم ارجع لنا.' };
+  if (!idr) return { error: 'الخدمات المصرفية **لأصحاب الهويات فقط**.\nسوّ هوية أول من **نظام أبشر** ثم ارجع لنا.' };
   if (idr.status !== 'accepted') return { error: 'هويتك **قيد المراجعة**. انتظر قبولها لتستخدم الخدمات المصرفية.' };
   const b = bankDb(db);
   const acct = b.accounts[k(g, u)];
   if (needAccount) {
     if (!acct) return { error: 'ما عندك **حساب بنكي** بعد.\nافتح حسابك من لوحة **إنشاء حساب بنكي**.' };
     if (acct.frozen) return { error: `خدماتك المصرفية **موقوفة** حالياً.\n**السبب:** ${acct.frozen.reason}\nللاستفسار تواصل مع إدارة المالية.` };
+    const sus = suspension(b, acct);
+    if (sus) return { error: suspendText(sus), suspended: sus };
   }
   return { b, acct, idr };
 }
@@ -342,7 +401,7 @@ function opLoanRequest(g, u, data) {
   const pending = Object.values(gt.b.loans).find(l => l.guildId === g && l.userId === u && l.status === 'pending');
   if (pending) return { error: `عندك طلب قرض **قيد المراجعة** (رقم ${pending.id}). انتظر رد الإدارة.` };
   const id = String(++gt.b.seq);
-  const loan = { id, guildId: g, userId: u, name: gt.idr.name, amount: data.amount, reason: data.reason, job: data.job, status: 'pending', at: new Date().toISOString() };
+  const loan = { id, guildId: g, userId: u, name: gt.idr.name, amount: data.amount, reason: data.reason, job: data.job, duration: data.duration, durationText: data.durationText, status: 'pending', at: new Date().toISOString() };
   gt.b.loans[id] = loan;
   save(db);
   return { loan, acct: gt.acct, idr: gt.idr, channelId: st.loanChannel };
@@ -359,10 +418,13 @@ function opLoanDecide(g, loanId, accept, reviewerId) {
     if (!acct) return { error: 'العميل ما عنده حساب بنكي، ما تقدر تقبل القرض. ارفضه.' };
     if (!idr || idr.status !== 'accepted') return { error: 'العميل ما عنده هوية صالحة حالياً. ارفض الطلب.' };
     if (acct.frozen) return { error: 'حساب العميل **موقوف** حالياً. افتح خدماته أول أو ارفض الطلب.' };
+    if (suspension(b, acct)) return { error: 'خدمات العميل **موقوفة** (قرض متأخر أو ضرائب). ارفض الطلب أو انتظر سداده.' };
     if (acct.balance + loan.amount > MAX_BALANCE) return { error: 'ما نقدر نودع هذا المبلغ.' };
     acct.balance += loan.amount;
     pushTx(acct, { type: 'loan_in', amount: loan.amount, ref: `L${loan.id}` });
     loan.status = 'accepted';
+    loan.acceptedAt = new Date().toISOString();
+    if (loan.duration) loan.dueAt = new Date(Date.now() + loan.duration).toISOString();
   } else {
     loan.status = 'rejected';
   }
@@ -370,6 +432,59 @@ function opLoanDecide(g, loanId, accept, reviewerId) {
   save(db);
   return { loan, acct };
 }
+
+function opRepayLoan(g, u, loanId) {
+  const db = load();
+  const gt = liteGate(db, g, u);
+  if (gt.error) return gt;
+  if (gt.acct.frozen) return { error: `حسابك موقوف من الإدارة حالياً (${gt.acct.frozen.reason}). تواصل مع إدارة المالية.` };
+  const loan = gt.b.loans[loanId];
+  if (!loan || loan.guildId !== g || loan.userId !== u || !isActiveLoan(loan)) return { error: 'هذا القرض غير موجود أو مسدد بالفعل.' };
+  const remaining = loanRemaining(loan);
+  const pay = Math.min(remaining, gt.acct.balance);
+  if (pay < 1) return { error: `رصيدك البنكي **غير كافي** للتسديد.\nالمتبقي من القرض: **${money(remaining)}**\nرصيدك الحالي: **${money(gt.acct.balance)}**.` };
+  const wasSus = !!suspension(gt.b, gt.acct);
+  gt.acct.balance -= pay;
+  loan.paid = (loan.paid || 0) + pay;
+  pushTx(gt.acct, { type: 'loan_pay', amount: pay, ref: `L${loan.id}` });
+  if (loanRemaining(loan) <= 0) loan.paidAt = new Date().toISOString();
+  const reopened = wasSus && !suspension(gt.b, gt.acct);
+  save(db);
+  return { loan, acct: gt.acct, idr: gt.idr, pay, remaining: loanRemaining(loan), reopened };
+}
+
+// تسجيل ضريبة على ربح (25%) - تنحسب على الحساب وتنتظر الدفع خلال 24 ساعة
+function addTax(acct, profit) {
+  const tax = Math.round(profit * TAX_RATE);
+  if (tax < 1) return 0;
+  acct.taxDue = (acct.taxDue || 0) + tax;
+  if (!acct.taxSince) acct.taxSince = new Date().toISOString();
+  return tax;
+}
+
+function opPayTax(g, u) {
+  const db = load();
+  const gt = liteGate(db, g, u);
+  if (gt.error) return gt;
+  if (gt.acct.frozen) return { error: `حسابك موقوف من الإدارة حالياً (${gt.acct.frozen.reason}). تواصل مع إدارة المالية.` };
+  const due = gt.acct.taxDue || 0;
+  if (due < 1) return { error: 'ما عليك ضرائب مستحقة.' };
+  const pay = Math.min(due, gt.acct.balance);
+  if (pay < 1) return { error: `رصيدك البنكي **غير كافي**.\nالضرائب المستحقة: **${money(due)}**\nرصيدك الحالي: **${money(gt.acct.balance)}**.` };
+  const wasSus = !!suspension(gt.b, gt.acct);
+  gt.acct.balance -= pay;
+  gt.acct.taxDue = due - pay;
+  pushTx(gt.acct, { type: 'tax_pay', amount: pay, ref: genRef() });
+  if (gt.acct.taxDue <= 0) { gt.acct.taxDue = 0; gt.acct.taxSince = null; gt.acct.taxNotified = false; }
+  gt.b.treasury = (gt.b.treasury || 0) + pay;
+  const reopened = wasSus && !suspension(gt.b, gt.acct);
+  save(db);
+  return { acct: gt.acct, idr: gt.idr, pay, remaining: gt.acct.taxDue, reopened };
+}
+
+const loansOf = (db, g, u) => Object.values(bankDb(db).loans)
+  .filter(l => l.guildId === g && l.userId === u && ['accepted', 'pending'].includes(l.status))
+  .sort((a, b) => new Date(b.at) - new Date(a.at));
 
 // يستخدمه نظام حذف الشخصية: يقفل الحساب البنكي ويلغي القروض المعلقة
 function closeAccountSync(db, guildId, userId) {
@@ -471,6 +586,11 @@ function txLine(t) {
   return `${SIGN[t.type] || ''}${fmt(t.amount)} | ${TX_LABEL[t.type] || t.type}${peer} | ${stamp(t.at)}`;
 }
 
+function loanLabel(l) {
+  if (l.status === 'accepted') return l.paidAt ? 'مسدد' : loanOverdue(l) ? 'متأخر' : 'نشط';
+  return LOAN_LABEL[l.status];
+}
+
 function userLoans(db, acct) {
   return Object.values(bankDb(db).loans)
     .filter(l => l.guildId === acct.guildId && l.userId === acct.userId)
@@ -503,7 +623,7 @@ function customerStatement(db, acct, idr) {
     { name: 'آخر تحويل وارد', value: one(last('transfer_in')) },
     { name: 'آخر إيداع', value: one(last('deposit')) },
     { name: 'آخر سحب', value: one(last('withdraw')) },
-    { name: 'آخر قرض', value: loan ? `${money(loan.amount)} | ${LOAN_LABEL[loan.status]} | ${stamp(loan.at)}` : 'لا يوجد' },
+    { name: 'آخر قرض', value: loan ? `${money(loan.amount)} | ${loanLabel(loan)} | ${stamp(loan.at)}` : 'لا يوجد' },
     { name: `آخر العمليات (آخر ${STATEMENT_DAYS} يوم)`, value: joinFit(inP.slice(-8).reverse().map(txLine)) },
   ]);
 }
@@ -539,6 +659,8 @@ function loanEmbed(loan, idr, acct, statusText) {
       { name: 'الايبان', value: acct ? `\`${acct.iban}\`` : '-', inline: true },
       { name: 'المبلغ المطلوب', value: money(loan.amount), inline: true },
       { name: 'الوظيفة', value: loan.job, inline: true },
+      { name: 'مدة التسليم', value: loan.durationText || 'غير محددة', inline: true },
+      ...(loan.dueAt ? [{ name: 'آخر موعد للسداد', value: stamp(loan.dueAt), inline: true }] : []),
       { name: 'سبب القرض', value: loan.reason },
     ).setFooter(FOOTER).setTimestamp();
   if (statusText) e.setDescription(statusText);
@@ -642,6 +764,7 @@ async function handleMenu(i, client) {
       { id: 'amount', label: `المبلغ المطلوب (الحد الأقصى ${fmt(MAX_LOAN)})`, max: 15 },
       { id: 'reason', label: 'سبب طلب القرض', long: true, min: 5, max: 400 },
       { id: 'job', label: 'وش تشتغل؟', max: 60 },
+      { id: 'duration', label: 'مدة التسليم (مثال: 3 أيام / 12 ساعة)', max: 30, placeholder: '3 أيام' },
     ]));
   }
 
@@ -746,7 +869,9 @@ async function handleCustomerModal(i, client) {
     if (am.error) return respond(i, errEmbed(am.error));
     const reason = i.fields.getTextInputValue('reason').trim();
     const job = i.fields.getTextInputValue('job').trim();
-    const r = opLoanRequest(g.id, u.id, { amount: am.value, reason, job });
+    const du = parseDuration(i.fields.getTextInputValue('duration'));
+    if (du.error) return respond(i, errEmbed(du.error));
+    const r = opLoanRequest(g.id, u.id, { amount: am.value, reason, job, duration: du.ms, durationText: du.text });
     if (r.error) return respond(i, errEmbed(r.error));
     try {
       const ch = await g.channels.fetch(r.channelId);
@@ -763,7 +888,7 @@ async function handleCustomerModal(i, client) {
       '## __تم إرسال طلب القرض__',
       LINE,
       `عزيزي العميل **${r.idr.name}**،`,
-      `تم استلام طلب قرضكم بمبلغ **${money(am.value)}** وهو الحين **قيد المراجعة** لدى الإدارة.`,
+      `تم استلام طلب قرضكم بمبلغ **${money(am.value)}** ومدة التسليم **${du.text}**، وهو الحين **قيد المراجعة** لدى الإدارة.`,
       'بيصلكم رد على الخاص فور البت في الطلب.',
       LINE,
     ].join('\n'), [{ name: 'رقم الطلب', value: `\`${r.loan.id}\``, inline: true }]);
@@ -807,9 +932,11 @@ async function handleLoanReview(i, client) {
       LINE,
       `عزيزي العميل **${name}**،`,
       `يسرنا إبلاغكم بأنه تم **قبول قرضكم** بمبلغ **${money(r.loan.amount)}** وتم **إيداع المبلغ في حسابكم البنكي**.`,
+      r.loan.dueAt ? `آخر موعد للسداد: ${stamp(r.loan.dueAt)} (مدة التسليم ${r.loan.durationText}).` : '',
+      '**تنبيه:** إذا تأخرت عن السداد تتوقف كل خدماتك لين تسدد القرض. تسدد من **نظام أبشر** (تسديد قروضي).',
       LINE,
       'نتمنى لكم التوفيق، ونشكركم على ثقتكم ببنك دريفت تايم المركزي.',
-    ].join('\n'), [
+    ].filter(Boolean).join('\n'), [
       { name: 'رقم الطلب', value: `\`${r.loan.id}\``, inline: true },
       { name: 'رصيدك الحالي', value: money(r.acct.balance), inline: true },
     ]);
@@ -1046,11 +1173,107 @@ async function logAccountClosed(guild, acct, name, by) {
   ]);
 }
 
+/* ===================== القروض المتأخرة والضرائب ===================== */
+const repaidEmbed = r => card([
+  '# __Loan Payment__', '## __تم تسديد القرض__', LINE,
+  `عزيزي العميل **${r.idr.name}**،`,
+  r.remaining > 0
+    ? `تم دفع **${money(r.pay)}** من قرضك رقم **${r.loan.id}**. المتبقي: **${money(r.remaining)}**.`
+    : `تم **سداد قرضك رقم ${r.loan.id}** بالكامل. شكراً لالتزامكم.`,
+  r.reopened ? '**تم فتح جميع خدماتك من جديد.**' : '',
+  LINE,
+].filter(Boolean).join('\n'), [{ name: 'رصيدك الحالي', value: money(r.acct.balance), inline: true }]);
+
+const taxPaidEmbed = r => card([
+  '# __Tax Payment__', '## __تم دفع ضرائب الدولة__', LINE,
+  `عزيزي العميل **${r.idr.name}**،`,
+  r.remaining > 0 ? `تم دفع **${money(r.pay)}**. المتبقي من الضرائب: **${money(r.remaining)}**.` : `تم **سداد الضرائب** بالكامل. شكراً لالتزامكم.`,
+  r.reopened ? '**تم فتح جميع خدماتك من جديد.**' : '',
+  LINE,
+].filter(Boolean).join('\n'), [{ name: 'رصيدك الحالي', value: money(r.acct.balance), inline: true }]);
+
+async function dmWithButton(client, userId, embed, customId, label) {
+  try {
+    const u = await client.users.fetch(userId);
+    await u.send({
+      embeds: [embed],
+      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(customId).setLabel(label).setStyle(ButtonStyle.Secondary))],
+    });
+  } catch { /* الخاص مقفل */ }
+}
+
+// كل دقيقة: أي قرض فات موعده أو ضريبة فات يومها = رسالة خاص (مرة وحدة) بزر السداد
+async function checkOverdue(client) {
+  const db = load();
+  const b = bankDb(db);
+  const now = Date.now();
+  const sends = [];
+  for (const loan of Object.values(b.loans)) {
+    if (loanOverdue(loan, now) && !loan.overdueNotified) { loan.overdueNotified = true; sends.push({ kind: 'loan', loan }); }
+  }
+  for (const acct of Object.values(b.accounts)) {
+    if (taxOverdue(acct, now) && !acct.taxNotified) { acct.taxNotified = true; sends.push({ kind: 'tax', acct }); }
+  }
+  if (!sends.length) return;
+  save(db);
+  for (const s of sends) {
+    if (s.kind === 'loan') {
+      const l = s.loan;
+      await dmWithButton(client, l.userId, card([
+        '# __Services Suspended__', '## __تم إيقاف خدماتك__', LINE,
+        `عزيزي العميل **${l.name}**،`,
+        `تأخرت عن سداد القرض رقم **${l.id}** (المتبقي **${money(loanRemaining(l))}**، وموعد التسليم كان ${stamp(l.dueAt)}).`,
+        '**تم إيقاف خدماتك كلها** (البنك والتداول والاستثمار) لين تسدد القرض.',
+        'اضغط الزر بالأسفل لتسديد القرض.',
+        LINE,
+      ].join('\n')), `bk_dmrepay:${l.id}`, 'اضغط هنا لتسديد القرض');
+    } else {
+      const a = s.acct;
+      await dmWithButton(client, a.userId, card([
+        '# __Services Suspended__', '## __تم إيقاف خدماتك__', LINE,
+        `مرّ أكثر من يوم على الضرائب المستحقة عليك (**${money(a.taxDue)}**).`,
+        '**تم إيقاف خدماتك وتجميد حسابك** لين تدفع ضرائب الدولة.',
+        'اضغط الزر بالأسفل لدفع الضرائب.',
+        LINE,
+      ].join('\n')), `bk_dmtax:${a.guildId}`, 'اضغط هنا لدفع الضرائب');
+    }
+    await new Promise(r => setTimeout(r, 300));
+  }
+}
+
+async function handleDmButton(i, client) {
+  const [kind, id] = i.customId.split(':');
+  const note = async (title, fields) => {
+    const gid = kind === 'bk_dmrepay' ? bankDb(load()).loans[id]?.guildId : id;
+    const guild = gid ? await client.guilds.fetch(gid).catch(() => null) : null;
+    if (guild) await blog(guild, title, fields);
+  };
+  if (kind === 'bk_dmrepay') {
+    const loan = bankDb(load()).loans[id];
+    if (!loan || loan.userId !== i.user.id) return i.reply({ embeds: [errEmbed('هذا القرض مو لك أو غير موجود.')] });
+    const r = opRepayLoan(loan.guildId, i.user.id, id);
+    if (r.error) return i.reply({ embeds: [errEmbed(r.error)] });
+    await i.update({ embeds: [repaidEmbed(r)], components: [] });
+    return note('تسديد قرض', [{ name: 'العميل', value: `<@${i.user.id}>\n${r.idr.name}`, inline: true }, { name: 'المدفوع', value: money(r.pay), inline: true }, { name: 'المتبقي', value: money(r.remaining), inline: true }, { name: 'رقم القرض', value: `\`${r.loan.id}\``, inline: true }]);
+  }
+  const r = opPayTax(id, i.user.id);
+  if (r.error) return i.reply({ embeds: [errEmbed(r.error)] });
+  await i.update({ embeds: [taxPaidEmbed(r)], components: [] });
+  return note('دفع ضرائب الدولة', [{ name: 'العميل', value: `<@${i.user.id}>\n${r.idr.name}`, inline: true }, { name: 'المدفوع', value: money(r.pay), inline: true }, { name: 'المتبقي', value: money(r.remaining), inline: true }]);
+}
+
+function start(client) {
+  setTimeout(() => checkOverdue(client).catch(e => console.error('فحص القروض والضرائب:', e)), 20 * 1000);
+  setInterval(() => checkOverdue(client).catch(e => console.error('فحص القروض والضرائب:', e)), 60 * 1000);
+  console.log('فحص القروض والضرائب شغال (كل دقيقة)');
+}
+
 /* ===================== الموزّع ===================== */
 async function handle(i, client) {
   if (i.isChatInputCommand()) return handleCommand(i);
 
   if (i.isButton() && i.customId === 'bk_create') { await handleCreate(i, client); return true; }
+  if (i.isButton() && (i.customId.startsWith('bk_dmrepay:') || i.customId.startsWith('bk_dmtax:'))) { await handleDmButton(i, client); return true; }
   if (i.isButton() && i.customId.startsWith('bk_dist:')) { await handleDistButton(i); return true; }
 
   if (i.isStringSelectMenu()) {
@@ -1068,5 +1291,6 @@ async function handle(i, client) {
   return false;
 }
 
-module.exports = { commands, handle, closeAccountSync, logAccountClosed,
-  api: { bankDb, gate, pushTx, genRef, blog, card, errEmbed, money, fmt, LINE, normAr, normDigits, parseAmount, MAX_BALANCE }, _t: { opDistribute, findAccounts, opCreate, opTransfer, opCash, opLoanRequest, opLoanDecide, genIban } };
+module.exports = { commands, handle, start, closeAccountSync, logAccountClosed,
+  api: { bankDb, gate, liteGate, pushTx, genRef, blog, card, errEmbed, money, fmt, LINE, normAr, normDigits, parseAmount, MAX_BALANCE,
+    suspension, suspendText, isActiveLoan, loanRemaining, loanOverdue, loanLabel, loansOf, opRepayLoan, opPayTax, addTax, repaidEmbed, taxPaidEmbed, stamp, who, TAX_RATE, TAX_GRACE }, _t: { checkOverdue, opRepayLoan, opPayTax, addTax, parseDuration, suspension, opDistribute, findAccounts, opCreate, opTransfer, opCash, opLoanRequest, opLoanDecide, genIban } };

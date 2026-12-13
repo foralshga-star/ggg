@@ -23,6 +23,7 @@ const identity = require('./identity');
 const bank = require('./bank');
 const activation = require('./activation');
 const trading = require('./trading');
+const invest = require('./invest');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
@@ -58,7 +59,7 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands);
+].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands);
 
 /* ===================== واجهات ===================== */
 function panelRow() {
@@ -431,6 +432,7 @@ const mainHandler = async interaction => {
     if (await identity.handle(interaction, client)) return;
     if (await bank.handle(interaction, client)) return;
     if (await trading.handle(interaction, client)) return;
+    if (await invest.handle(interaction, client)) return;
     if (await activation.handle(interaction, client)) return;
 
     /* ---- أوامر سلاش ---- */
@@ -588,6 +590,7 @@ const mainHandler = async interaction => {
         delete db.ids[k]; // الهوية مربوطة بالشخصية، تنحذف معها
         const closedAcct = bank.closeAccountSync(db, g.id, userId); // والحساب البنكي كذلك
         trading.closePortfolioSync(db, g.id, userId); // ومحفظة الأسهم
+        invest.closeSync(db, g.id, userId); // والمستثمر واستثماراته
         save(db);
         fs.rmSync(imgPath(g.id, userId), { force: true });
         identity.removeFiles(g.id, userId);
@@ -648,7 +651,7 @@ const mainHandler = async interaction => {
         await user?.send({
           embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND })
             .setTitle('تم قبول شخصيتك')
-            .setDescription('**تم قبول شخصيتك!**\nتقدر تشوف تقديمك من خيار **عرض شخصيتي** في القائمة.\nوالحين تقدر تسوي **هوية** من نظام الهويات.')
+            .setDescription('**تم قبول شخصيتك!**\nتقدر تشوف تقديمك من خيار **عرض شخصيتي** في القائمة.\nوالحين تقدر تسوي **هوية** من **نظام أبشر**.')
             .setFooter(FOOTER)],
         }).catch(() => {});
         return interaction.editReply({
@@ -740,6 +743,8 @@ client.once(Events.ClientReady, async () => {
   client.user.setActivity('DRF SYSTEM');
   try { identity.migrateIdNumbers(); } catch (e) { console.error('فشل تحويل أرقام الهويات', e); }
   trading.start(client); // سوق الأسهم (تحديث كل 30 ثانية)
+  bank.start(client); // فحص القروض المتأخرة والضرائب
+  invest.start(client); // تسوية الاستثمارات
   setTimeout(autoBackup, 60 * 1000);
   setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {

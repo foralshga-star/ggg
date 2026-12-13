@@ -1,4 +1,4 @@
-// نظام الهويات - مملكة دريفت تايم
+// نظام أبشر (الهويات) - مملكة دريفت تايم
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -8,6 +8,7 @@ const {
 } = require('discord.js');
 const { REVIEW_PING, load, save, IMG_DIR, banner, sessions } = require('./store');
 const { renderIdCard } = require('./card');
+const bank = require('./bank');
 
 const COLOR = 0x808080; // رصاصي
 const BRAND = 'DRF SYSTEM';
@@ -23,8 +24,8 @@ const cardPath = (g, u) => path.join(IMG_DIR, `id_card_${g}_${u}.png`);
 /* ===================== الأوامر ===================== */
 const commands = [
   new SlashCommandBuilder()
-    .setName('نظام-انشاء-هوية')
-    .setDescription('إرسال بنل نظام الهويات في الروم')
+    .setName('نظام-ابشر')
+    .setDescription('إرسال بنل نظام أبشر في الروم')
     .addChannelOption(o => o.setName('الروم').setDescription('الروم اللي يرسل فيه البنل (اختياري)')
       .addChannelTypes(ChannelType.GuildText))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
@@ -58,6 +59,9 @@ function panelRow() {
       .addOptions(
         { label: 'إنشاء هوية', value: 'create', description: 'قدّم على هوية مملكة دريفت تايم' },
         { label: 'عرض هويتي', value: 'view', description: 'شوف بطاقة هويتك' },
+        { label: 'قروضي', value: 'loans', description: 'شوف قروضك والمتبقي وموعد التسليم' },
+        { label: 'تسديد قروضي', value: 'repay', description: 'سدد قرضك من رصيدك البنكي' },
+        { label: 'خدماتي', value: 'services', description: 'حالة هويتك وحسابك وخدماتك' },
         { label: 'حذف هويتي', value: 'delete', description: 'احذف هويتك الحالية' },
         { label: 'إعادة الاختيار', value: 'reset', description: 'ارجع القائمة لوضعها الأول' },
       ),
@@ -71,10 +75,13 @@ function panelEmbed(hasBanner) {
     .setDescription(
       [
         '# __مملكة دريفت تايم__',
-        '## نظام الهويات | DRIFT TIME',
+        '## نظام أبشر | ABSHER',
         '',
         '> **إنشاء هوية**: قدّم على هويتك الرسمية',
         '> **عرض هويتي**: شوف بطاقتك',
+        '> **قروضي**: شوف قروضك والمتبقي وموعد التسليم',
+        '> **تسديد قروضي**: سدد قرضك من رصيدك البنكي',
+        '> **خدماتي**: حالة هويتك وحسابك وخدماتك',
         '> **حذف هويتي**: احذف هويتك الحالية',
         '> **إعادة الاختيار**: رجّع القائمة',
         '',
@@ -346,12 +353,106 @@ async function runQuestions(user, guild, dm) {
 }
 
 /* ===================== التفاعلات ===================== */
+/* ===================== قروضي / تسديد قروضي / خدماتي ===================== */
+function absherCard(desc, fields) {
+  const e = new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND }).setDescription(desc).setFooter(FOOTER).setTimestamp();
+  if (fields?.length) e.addFields(fields);
+  return e;
+}
+
+function loanLine(l) {
+  const base = `> \`#${l.id}\` | ${bank.api.money(l.amount)} | ${bank.api.loanLabel(l)}`;
+  if (!bank.api.isActiveLoan(l)) return base;
+  return `${base} | المتبقي ${bank.api.money(bank.api.loanRemaining(l))}${l.dueAt ? ` | آخر موعد ${bank.api.stamp(l.dueAt, 'R')}` : ''}`;
+}
+
+function loansEmbed(db, g, u, idr) {
+  const list = bank.api.loansOf(db, g, u).slice(0, 10);
+  return absherCard([
+    '# __My Loans__', '## __قروضي__', LINE_A,
+    `عزيزي المواطن **${idr.name}**،`,
+    list.length ? 'هذي قروضك:' : 'ما عندك أي قروض.',
+    ...list.map(loanLine),
+    LINE_A,
+  ].join('\n'));
+}
+
+const LINE_A = '━━━━━━━━━━━━━━━━━━━━━━━━';
+
+function servicesEmbed(db, g, u) {
+  const idr = db.ids[k(g, u)];
+  const b = bank.api.bankDb(db);
+  const acct = b.accounts[k(g, u)];
+  const sus = acct ? bank.api.suspension(b, acct) : null;
+  const loans = acct ? bank.api.loansOf(db, g, u).filter(bank.api.isActiveLoan) : [];
+  const overdue = loans.filter(l => bank.api.loanOverdue(l)).length;
+  const money = bank.api.money;
+  const acctState = !acct ? 'لا يوجد' : acct.frozen ? `موقوف من الإدارة (${acct.frozen.reason})` : sus ? 'موقوف' : 'نشط';
+  const act = db.act?.recs?.[k(g, u)];
+  return absherCard([
+    '# __My Services__', '## __خدماتي__', LINE_A,
+    sus ? bank.api.suspendText(sus) : 'كل خدماتك تعمل بشكل طبيعي.',
+    LINE_A,
+  ].join('\n'), [
+    { name: 'الهوية', value: !idr ? 'لا يوجد' : idr.status === 'accepted' ? `مقبولة | \`${idr.idNumber}\`` : 'قيد المراجعة', inline: true },
+    { name: 'الحساب البنكي', value: acctState, inline: true },
+    { name: 'الرصيد البنكي', value: acct ? money(acct.balance) : '-', inline: true },
+    { name: 'القروض النشطة', value: loans.length ? `${loans.length} (المتبقي ${money(loans.reduce((n, l) => n + bank.api.loanRemaining(l), 0))})${overdue ? `\nمتأخر: ${overdue}` : ''}` : 'لا يوجد', inline: true },
+    { name: 'ضرائب الدولة', value: acct?.taxDue > 0 ? money(acct.taxDue) : 'لا يوجد', inline: true },
+    { name: 'محفظة التداول', value: db.trade?.portfolios?.[k(g, u)] ? 'موجودة' : 'لا يوجد', inline: true },
+    { name: 'مستثمر', value: db.invest?.investors?.[k(g, u)] ? 'نعم' : 'لا', inline: true },
+    { name: 'تفعيل الروبلوكس', value: act?.status === 'accepted' ? 'مفعل' : act?.status === 'pending' ? 'قيد المراجعة' : 'غير مفعل', inline: true },
+  ]);
+}
+
+async function handleAbsherExtras(interaction, choice, resetMenu) {
+  const g = interaction.guild, u = interaction.user;
+  const db = load();
+  const idr = db.ids[k(g.id, u.id)];
+  await resetMenu();
+  if (!idr || idr.status !== 'accepted') {
+    await interaction.reply({ content: 'لازم تكون عندك **هوية مقبولة** أول.', flags: MessageFlags.Ephemeral });
+    return;
+  }
+  if (choice === 'loans') return interaction.reply({ embeds: [loansEmbed(db, g.id, u.id, idr)], flags: MessageFlags.Ephemeral });
+  if (choice === 'services') return interaction.reply({ embeds: [servicesEmbed(db, g.id, u.id)], flags: MessageFlags.Ephemeral });
+
+  // تسديد قروضي
+  const active = bank.api.loansOf(db, g.id, u.id).filter(bank.api.isActiveLoan).slice(0, 25);
+  if (!active.length) return interaction.reply({ content: 'ما عندك قروض نشطة تحتاج تسديد.', flags: MessageFlags.Ephemeral });
+  const row = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId('id_repay').setPlaceholder('اختر القرض اللي تبي تسدده')
+      .addOptions(active.map(l => ({
+        label: `قرض #${l.id} | المتبقي ${bank.api.fmt(bank.api.loanRemaining(l))}`.slice(0, 100),
+        value: l.id,
+        description: (l.dueAt ? `آخر موعد: ${new Date(l.dueAt).toLocaleDateString('en-GB', { timeZone: 'Asia/Riyadh' })}` : 'بدون موعد محدد').slice(0, 100),
+      }))),
+  );
+  return interaction.reply({
+    embeds: [absherCard(['# __Pay My Loans__', '## __تسديد قروضي__', LINE_A, 'اختر القرض من القائمة. يتم الدفع من رصيدك البنكي (إذا رصيدك أقل من المتبقي تنسدد دفعة جزئية).', ...active.map(loanLine), LINE_A].join('\n'))],
+    components: [row],
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
+async function handleRepaySelect(interaction) {
+  const r = bank.api.opRepayLoan(interaction.guild.id, interaction.user.id, interaction.values[0]);
+  if (r.error) return interaction.update({ embeds: [bank.api.errEmbed(r.error)], components: [] });
+  await interaction.update({ embeds: [bank.api.repaidEmbed(r)], components: [] });
+  return bank.api.blog(interaction.guild, 'تسديد قرض', [
+    bank.api.who(load(), interaction.guild.id, interaction.user.id),
+    { name: 'المدفوع', value: bank.api.money(r.pay), inline: true },
+    { name: 'المتبقي', value: bank.api.money(r.remaining), inline: true },
+    { name: 'رقم القرض', value: `\`${r.loan.id}\``, inline: true },
+  ]);
+}
+
 async function handle(interaction, client) {
   /* ---- أوامر ---- */
   if (interaction.isChatInputCommand()) {
     const cmd = interaction.commandName;
 
-    if (cmd === 'نظام-انشاء-هوية') {
+    if (cmd === 'نظام-ابشر') {
       const ch = interaction.options.getChannel('الروم') || interaction.channel;
       const bn = banner('banner-identity.png');
       await ch.send({
@@ -420,6 +521,7 @@ async function handle(interaction, client) {
       await interaction.editReply({ embeds: [cardEmbed('هويتك', '**بطاقة هويتك في مملكة دريفت تايم**')], files: [await cardFile(rec)] });
       return true;
     }
+    if (choice === 'loans' || choice === 'repay' || choice === 'services') { await handleAbsherExtras(interaction, choice, resetMenu); return true; }
     if (choice === 'delete') {
       await resetMenu();
       if (!rec) { await interaction.reply({ content: 'ما عندك هوية عشان تنحذف.', flags: MessageFlags.Ephemeral }); return true; }
@@ -432,6 +534,8 @@ async function handle(interaction, client) {
     }
     return true;
   }
+
+  if (interaction.isStringSelectMenu() && interaction.customId === 'id_repay') { await handleRepaySelect(interaction); return true; }
 
   /* ---- تأكيد الحذف ---- */
   if (interaction.isButton() && (interaction.customId === 'id_del_yes' || interaction.customId === 'id_del_no')) {
