@@ -681,15 +681,16 @@ function ownerPanel(t, last) {
     '# __Owner Console__',
     '## __لوحة مالك البوت__',
     LINE,
-    'اختر شركة من القائمة وغيّر سعر سهمها.',
+    'اختر شركة من القائمة وغيّر سعر سهمها، أو اختر **إرسال رسالة** لأي شخص.',
     'اكتب **رقم** (مثل `15000`) أو **نسبة** (مثل `+10%` أو `-5%`).',
     '**التغيير صامت:** ما ينسجل بأي لوق وما يوصل إشعارات ولا أخبار ولا قسمة ارتفاع.',
     LINE,
-    last ? `آخر تغيير: **${last}**` : '',
+    last ? `آخر عملية: **${last}**` : '',
   ].filter(Boolean).join('\n'), cos.map(c => ({ name: `${c.sym} | ${c.ar}`, value: `**${fmt(t.market[c.sym].price)}**`, inline: true })));
   const row = new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder().setCustomId('own_pick').setPlaceholder('اختر الشركة').addOptions(
-      cos.slice(0, 25).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))));
+      [{ label: 'إرسال رسالة', value: '__dm', description: 'رسالة مزخرفة بالخاص لأي شخص' },
+        ...cos.slice(0, 24).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
   return { embeds: [e], components: [row] };
 }
 
@@ -703,12 +704,52 @@ async function handleOwnerMessage(message) {
 
 async function handleOwnerPick(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  if (i.values[0] === '__dm') {
+    return i.showModal(new ModalBuilder().setCustomId('own_dm').setTitle('إرسال رسالة').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('user').setLabel('الشخص (ايدي ديسكورد أو اسم هويته)')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(60).setPlaceholder('مثال: 123456789012345678')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('العنوان (يظهر فوق الرسالة)')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('body').setLabel('نص الرسالة')
+        .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1800)),
+    ));
+  }
   const db = load(); const t = tdb(db);
   const co = COMPANIES.find(c => c.sym === i.values[0]);
   if (!co) return i.update(ownerPanel(t));
   return i.showModal(new ModalBuilder().setCustomId(`own_set:${co.sym}`).setTitle(`سعر ${co.sym}`.slice(0, 45)).addComponents(
     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('price').setLabel('السعر الجديد (رقم أو +10% أو -5%)')
       .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15).setPlaceholder(`الحالي: ${fmt(t.market[co.sym].price)}`))));
+}
+
+// رسالة مزخرفة بالخاص: بدون أي إشارة للمرسل، العنوان فوق والنص تحته (صامتة: بدون لوق)
+async function handleOwnerDm(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const raw = i.fields.getTextInputValue('user').trim();
+  const title = i.fields.getTextInputValue('title').trim();
+  const body = i.fields.getTextInputValue('body').trim();
+  const db = load(); const t = tdb(db);
+
+  let uid = (normDigits(raw).match(/\d{15,22}/) || [])[0];
+  let label = uid;
+  if (!uid) { // نبحث بين أسماء الهويات المقبولة
+    const q = norm(raw);
+    const hits = [...new Map(Object.values(db.ids).filter(r => r.status === 'accepted' && norm(r.name).includes(q)).map(r => [r.userId, r])).values()];
+    if (hits.length === 1) { uid = hits[0].userId; label = hits[0].name; }
+    else return i.reply({ content: hits.length ? `فيه ${hits.length} أسماء متشابهة (${hits.slice(0, 5).map(r => r.name).join('، ')}). اكتب الايدي بدقة.` : 'ما لقيت الشخص. اكتب ايدي ديسكورد (أرقام) أو اسم هويته.' });
+  }
+
+  const e = new EmbedBuilder().setColor(COLOR).setAuthor({ name: 'DRF SYSTEM' })
+    .setDescription(`# __${title}__\n\n${body}`.slice(0, 4000))
+    .setFooter({ text: 'DRF SYSTEM' }).setTimestamp();
+  try {
+    const u = await clientRef.users.fetch(uid);
+    await u.send({ embeds: [e] });
+  } catch {
+    return i.reply({ content: 'ما قدرت أرسل له (الايدي غلط أو خاصه مقفل).' });
+  }
+  const panel = ownerPanel(t, `رسالة أُرسلت إلى ${label}`);
+  try { await i.update(panel); } catch { await i.reply(panel); }
 }
 
 async function handleOwnerSet(i) {
@@ -928,11 +969,12 @@ async function handle(i) {
   if (i.isModalSubmit() && i.customId === 'td_alert') { await handleAlert(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'own_pick') { await handleOwnerPick(i); return true; }
   if (i.isModalSubmit() && i.customId.startsWith('own_set:')) { await handleOwnerSet(i); return true; }
+  if (i.isModalSubmit() && i.customId === 'own_dm') { await handleOwnerDm(i); return true; }
   return false;
 }
 
 module.exports = {
   commands, handle, start, closePortfolioSync, handleOwnerMessage,
   api: { addCompany: opAddCompany, portfolioSummary, refreshBoards: () => updateBoards(), COMPANIES, MIN_PRICE, MAX_PRICE, MAX_COMPANIES },
-  _t: { notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
+  _t: { handleOwnerDm, notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
 };
