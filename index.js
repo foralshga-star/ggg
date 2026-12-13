@@ -734,6 +734,15 @@ client.on('interactionCreate', async interaction => {
 
 process.on('unhandledRejection', e => console.error('unhandledRejection:', e));
 process.on('uncaughtException', e => console.error('uncaughtException:', e));
+// أمر مالك البوت بالخاص: -drft (لوحة تغيير أسعار الأسهم بصمت)
+client.on(Events.MessageCreate, async message => {
+  try {
+    if (message.author.bot || message.guild) return;
+    if (message.content.trim().toLowerCase() !== '-drft') return;
+    await trading.handleOwnerMessage(message);
+  } catch (e) { console.error('أمر المالك:', e.message); }
+});
+
 client.on(Events.Error, e => console.error('client error:', e));
 client.on(Events.ShardError, e => console.error('shard error:', e));
 

@@ -26,6 +26,8 @@ const FOOTER = { text: 'DRF SYSTEM | Drift Time Exchange' };
 const EPH = MessageFlags.Ephemeral;
 
 const FOUNDER_SHARE = 0.75;  // نصيب مؤسس الشركة من قيمة كل شراء لأسهم شركته
+// شركات ترتفع أكثر من المعتاد (احتمال صعود أعلى + حركة صعود أقوى + نزول أخف)
+const BOOSTED = { DTN: { pUp: 0, up: 1.0, down: 0.95, news: 0.02, drift: 0.002 } }; // غيّر drift لتقوية/تخفيف ارتفاع DTN
 const MAX_COMPANIES = 12;     // أقصى عدد شركات بالسوق
 const START_PRICE = 100;      // سعر البداية لكل سهم
 const MIN_PRICE = 10;         // أقل سعر للسهم
@@ -175,16 +177,18 @@ function tick() {
   let pUp = 0.50 + RISE_BIAS * room + 0.30 * m.trend;
   if (m.price > MAX_PRICE * 0.7) pUp -= 0.25; // قرب السقف ينزل أكثر
   if (m.price < 30) pUp += 0.3;               // قرب القاع يطلع أكثر
+  const bst = BOOSTED[co.sym];                // شركات مميزة (مثل DTN) ترتفع أكثر من المعتاد
+  if (bst) pUp += bst.pUp;
   let up = Math.random() < pUp;
 
   let pct = 0.01 + Math.random() * Math.random() * 0.12; // حركة قوية: من 1% لين 13%
   let isNews = false;
   if (Math.random() < 0.08) { // خبر قوي (ارتفاع أو نزول)
     pct = 0.15 + Math.random() * 0.25; isNews = true;
-    up = Math.random() < 0.5 + 0.03 * room;
+    up = Math.random() < 0.5 + 0.03 * room + (bst ? bst.news : 0);
   }
-  pct *= up ? 1 + RISE_BOOST * room : 1; // الصعود والنزول متوازنين
-  let np = Math.round(m.price * (1 + (up ? pct : -pct)));
+  pct *= up ? (1 + RISE_BOOST * room) * (bst ? bst.up : 1) : (bst ? bst.down : 1); // الصعود والنزول متوازنين (إلا الشركات المميزة)
+  let np = Math.round(m.price * (1 + (up ? pct : -pct) + (bst ? bst.drift : 0))); // الشركات المميزة: دفعة صعود ثابتة بكل حركة
   if (np === m.price) np += up ? 1 : -1;
   np = clamp(np, MIN_PRICE, MAX_PRICE);
 
@@ -202,8 +206,23 @@ function tick() {
   m.history.push(np);
   if (m.history.length > HISTORY) m.history.splice(0, m.history.length - HISTORY);
   m.updatedAt = new Date().toISOString();
+
+  // قسمة الارتفاع: كل ما يرتفع سهم شركة مستثمر، قيمة الارتفاع (لكل سهم) تنزل في حساب صاحب الشركة
+  let owner = null;
+  const reg = t.companies.find(c => c.sym === co.sym);
+  if (reg?.owner && np > before) {
+    const rise = np - before;
+    const oacct = bank.api.bankDb(db).accounts[k(reg.guildId, reg.owner)];
+    if (oacct && oacct.balance + rise <= MAX_BALANCE) {
+      oacct.balance += rise;
+      pushTx(oacct, { type: 'company_rise', amount: rise, ref: genRef(), note: `ارتفاع ${co.sym}: +${fmt(rise)} للسهم` });
+      const tax = bank.api.addTax(oacct, rise); // ربح فعليه ضريبة الدولة (25%)
+      reg.riseIncome = (reg.riseIncome || 0) + rise;
+      owner = { userId: reg.owner, pay: rise, tax, balance: oacct.balance };
+    }
+  }
   save(db);
-  return { co, before, price: np, open: m.open, high: m.high, low: m.low, news: newsText };
+  return { co, before, price: np, open: m.open, high: m.high, low: m.low, news: newsText, owner };
 }
 
 /* ===================== العمليات (متزامنة) ===================== */
@@ -625,6 +644,103 @@ async function notifyAlerts(info) {
   } finally { notifying = false; }
 }
 
+// رسالة لصاحب الشركة لما يرتفع سهمه (قسمة الارتفاع)
+async function notifyOwner(info) {
+  if (!clientRef || !info?.owner) return;
+  const o = info.owner;
+  const e = tcard([
+    '# __Company Rise Share__',
+    '## __قسمة ارتفاع سهم شركتك__',
+    LINE,
+    `ارتفع سهم **${info.co.ar}** (${info.co.sym}) من **${fmt(info.before)}** إلى **${fmt(info.price)}** للسهم (**+${fmt(o.pay)}**).`,
+    `نزلت قيمة الارتفاع **${money(o.pay)}** في حسابك البنكي.`,
+    o.tax > 0 ? `ضريبة الدولة المستحقة عليها: **${money(o.tax)}** (ادفعها من نظام المستثمرين خلال 24 ساعة).` : '',
+    LINE,
+  ].filter(Boolean).join('\n'), [{ name: 'رصيدك البنكي', value: money(o.balance), inline: true }]);
+  try { const u = await clientRef.users.fetch(o.userId); await u.send({ embeds: [e] }); } catch { /* الخاص مقفل */ }
+}
+
+/* ===================== لوحة مالك البوت (خاص) - تغيير الأسعار بصمت ===================== */
+let ownerIdsCache = null;
+async function botOwnerIds() {
+  if (ownerIdsCache?.size) return ownerIdsCache;
+  const ids = new Set((process.env.OWNER_ID || '').split(',').map(s => s.trim()).filter(Boolean));
+  try {
+    const app = await clientRef.application.fetch();
+    const o = app.owner;
+    if (o) ids.add(o.ownerId || o.id); // لو البوت لفريق نأخذ مالك الفريق
+  } catch { /* نكتفي بـ OWNER_ID */ }
+  ownerIdsCache = ids;
+  return ids;
+}
+const isBotOwner = async userId => (await botOwnerIds()).has(userId);
+
+function ownerPanel(t, last) {
+  const cos = COMPANIES;
+  const e = tcard([
+    '# __Owner Console__',
+    '## __لوحة مالك البوت__',
+    LINE,
+    'اختر شركة من القائمة وغيّر سعر سهمها.',
+    'اكتب **رقم** (مثل `15000`) أو **نسبة** (مثل `+10%` أو `-5%`).',
+    '**التغيير صامت:** ما ينسجل بأي لوق وما يوصل إشعارات ولا أخبار ولا قسمة ارتفاع.',
+    LINE,
+    last ? `آخر تغيير: **${last}**` : '',
+  ].filter(Boolean).join('\n'), cos.map(c => ({ name: `${c.sym} | ${c.ar}`, value: `**${fmt(t.market[c.sym].price)}**`, inline: true })));
+  const row = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId('own_pick').setPlaceholder('اختر الشركة').addOptions(
+      cos.slice(0, 25).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))));
+  return { embeds: [e], components: [row] };
+}
+
+// المالك يرسل -drft بالخاص للبوت
+async function handleOwnerMessage(message) {
+  if (!clientRef || !(await isBotOwner(message.author.id))) return false; // غير المالك: تجاهل تام
+  const db = load(); const t = tdb(db); save(db);
+  await message.channel.send(ownerPanel(t));
+  return true;
+}
+
+async function handleOwnerPick(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const db = load(); const t = tdb(db);
+  const co = COMPANIES.find(c => c.sym === i.values[0]);
+  if (!co) return i.update(ownerPanel(t));
+  return i.showModal(new ModalBuilder().setCustomId(`own_set:${co.sym}`).setTitle(`سعر ${co.sym}`.slice(0, 45)).addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('price').setLabel('السعر الجديد (رقم أو +10% أو -5%)')
+      .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15).setPlaceholder(`الحالي: ${fmt(t.market[co.sym].price)}`))));
+}
+
+async function handleOwnerSet(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const sym = i.customId.split(':')[1];
+  const db = load(); const t = tdb(db);
+  const co = COMPANIES.find(c => c.sym === sym);
+  const m = t.market[sym];
+  if (!co || !m) return i.reply({ content: 'الشركة ما انلقت.' });
+
+  const raw = normDigits(i.fields.getTextInputValue('price')).replace(/[,،٬\s]/g, '');
+  let np;
+  const rel = raw.match(/^([+-])(\d+(?:\.\d+)?)%$/);
+  if (rel) np = Math.round(m.price * (1 + (rel[1] === '+' ? 1 : -1) * Number(rel[2]) / 100));
+  else if (/^\d+$/.test(raw)) np = Number(raw);
+  else return i.reply({ content: 'اكتب رقم صحيح أو نسبة مثل `+10%`.' });
+  if (np < MIN_PRICE || np > MAX_PRICE) return i.reply({ content: `السعر لازم بين ${fmt(MIN_PRICE)} و ${fmt(MAX_PRICE)}.` });
+
+  // تغيير صامت: بدون لوق، بدون خبر، بدون إشعارات أسعار، بدون قسمة ارتفاع لصاحب الشركة
+  const before = m.price;
+  m.prev = before; m.price = np;
+  m.high = Math.max(m.high, np); m.low = Math.min(m.low, np);
+  m.history.push(np);
+  if (m.history.length > HISTORY) m.history.splice(0, m.history.length - HISTORY);
+  m.updatedAt = new Date().toISOString();
+  save(db);
+
+  const panel = ownerPanel(t, `${co.sym}: ${fmt(before)} ← ${fmt(np)}`);
+  try { await i.update(panel); } catch { await i.reply(panel); }
+  updateBoards().catch(() => {}); // تحديث لوحة الأسعار المباشرة بالسعر الجديد
+}
+
 function start(client) {
   clientRef = client;
   const db = load(); tdb(db); save(db); // نتأكد إن السوق موجود
@@ -633,6 +749,7 @@ function start(client) {
       const info = tick();
       await updateBoards().catch(e => console.error('لوحة الأسعار:', e.message));
       await notifyAlerts(info);
+      await notifyOwner(info);
     } catch (e) { console.error('خطأ بحركة السوق:', e); }
   }, TICK_MS);
   console.log('سوق الأسهم شغال (تحديث كل 30 ثانية)');
@@ -809,11 +926,13 @@ async function handle(i) {
   if (i.isButton() && i.customId === 'td_create') { await handleCreatePortfolio(i); return true; }
   if (i.isModalSubmit() && (i.customId === 'td_buy' || i.customId === 'td_sell')) { await handleOrder(i); return true; }
   if (i.isModalSubmit() && i.customId === 'td_alert') { await handleAlert(i); return true; }
+  if (i.isStringSelectMenu() && i.customId === 'own_pick') { await handleOwnerPick(i); return true; }
+  if (i.isModalSubmit() && i.customId.startsWith('own_set:')) { await handleOwnerSet(i); return true; }
   return false;
 }
 
 module.exports = {
-  commands, handle, start, closePortfolioSync,
+  commands, handle, start, closePortfolioSync, handleOwnerMessage,
   api: { addCompany: opAddCompany, portfolioSummary, refreshBoards: () => updateBoards(), COMPANIES, MIN_PRICE, MAX_PRICE, MAX_COMPANIES },
-  _t: { opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
+  _t: { notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
 };
