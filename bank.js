@@ -462,12 +462,6 @@ function addTax(acct, profit) {
   return tax;
 }
 
-// ضريبة مبلغ ثابت (مثل ضرائب الشركات الكبيرة) تنضاف للضرائب المستحقة وتنطبق عليها مهلة اليوم
-function addTaxFlat(acct, amount) {
-  acct.taxDue = (acct.taxDue || 0) + amount;
-  if (!acct.taxSince) acct.taxSince = new Date().toISOString();
-}
-
 function opPayTax(g, u) {
   const db = load();
   const gt = liteGate(db, g, u);
@@ -1299,4 +1293,4 @@ async function handle(i, client) {
 
 module.exports = { commands, handle, start, closeAccountSync, logAccountClosed,
   api: { bankDb, gate, liteGate, pushTx, genRef, blog, card, errEmbed, money, fmt, LINE, normAr, normDigits, parseAmount, MAX_BALANCE,
-    suspension, suspendText, isActiveLoan, loanRemaining, loanOverdue, loanLabel, loansOf, opRepayLoan, opPayTax, addTax, addTaxFlat, repaidEmbed, taxPaidEmbed, stamp, who, TAX_RATE, TAX_GRACE }, _t: { checkOverdue, opRepayLoan, opPayTax, addTax, parseDuration, suspension, opDistribute, findAccounts, opCreate, opTransfer, opCash, opLoanRequest, opLoanDecide, genIban } };
+    suspension, suspendText, isActiveLoan, loanRemaining, loanOverdue, loanLabel, loansOf, opRepayLoan, opPayTax, addTax, repaidEmbed, taxPaidEmbed, stamp, who, TAX_RATE, TAX_GRACE }, _t: { checkOverdue, opRepayLoan, opPayTax, addTax, parseDuration, suspension, opDistribute, findAccounts, opCreate, opTransfer, opCash, opLoanRequest, opLoanDecide, genIban } };
