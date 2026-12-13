@@ -1,6 +1,7 @@
 // نظام التداول - بورصة دريفت تايم
 const crypto = require('crypto');
 const path = require('path');
+const fs = require('fs');
 const {
   EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle,
   ModalBuilder, TextInputBuilder, TextInputStyle, AttachmentBuilder, SlashCommandBuilder,
@@ -11,6 +12,14 @@ const bank = require('./bank');
 const { gate, pushTx, genRef, blog, errEmbed, money, fmt, LINE, normAr, normDigits, MAX_BALANCE } = bank.api;
 
 /* ===================== الإعدادات ===================== */
+// يدور على الملف داخل المجلد، وإذا ما لقاه يدور عليه بجذر المشروع (لو انرفع بدون مجلدات)
+function findFile(dir, name) {
+  const a = path.join(__dirname, dir, name);
+  if (fs.existsSync(a)) return a;
+  const b = path.join(__dirname, name);
+  return fs.existsSync(b) ? b : a;
+}
+
 const COLOR = 0x808080; // رصاصي
 const BRAND = 'Drift Time Exchange';
 const FOOTER = { text: 'DRF SYSTEM | Drift Time Exchange' };
@@ -23,8 +32,10 @@ const TICK_MS = 30 * 1000;    // كل كم ثانية يتغير سهم
 const HISTORY = 60;           // عدد نقاط الرسم البياني المحفوظة
 const MAX_QTY = 1000000;      // أقصى كمية للأمر الواحد
 const TRADE_LOG = 30;         // عدد العمليات المحفوظة لكل محفظة
-const RISE_BIAS = 0.10;       // زيادة احتمال الارتفاع (تقل تدريجياً كل ما غلا السهم)
-const RISE_BOOST = 0.25;      // تكبير حركة الارتفاع (تقل تدريجياً كل ما غلا السهم)
+const SHOCK_CHANCE = 0.06;    // احتمال حدث قوي (قفزة أو انهيار 12% إلى 30%)
+const REGIME_DRIFT = 0.22;    // قوة التوقع: كل ما زادت زاد الصعود/الهبوط المستمر
+const REGIME_MIN = 5;         // أقل مدة للتوقع (بعدد تحركات السهم)
+const REGIME_MAX = 20;        // أعلى مدة للتوقع
 const MAX_ALERTS = 4;         // أقصى عدد شركات لإشعارات الشخص الواحد (= كل الشركات)
 
 const COMPANIES = [
@@ -47,6 +58,17 @@ const NEWS_DOWN = [
   'مخاوف المستثمرين من خطط {n} الجديدة',
 ];
 
+const OUTLOOK_UP = [
+  'توقعات المحللين: {n} مقبلة على موجة صعود قوية',
+  'تفاؤل كبير في السوق بسهم {n} وتوقعات بارتفاع حاد',
+  'مؤشرات فنية إيجابية تدعم صعود {n} الفترة الجاية',
+];
+const OUTLOOK_DOWN = [
+  'توقعات المحللين: {n} مقبلة على موجة هبوط قوية',
+  'تشاؤم في السوق وتوقعات بتراجع حاد لسهم {n}',
+  'مؤشرات فنية سلبية تنذر بهبوط {n} الفترة الجاية',
+];
+
 /* ===================== الأوامر ===================== */
 const adminOnly = b => b.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
 const commands = [
@@ -56,6 +78,13 @@ const commands = [
   adminOnly(new SlashCommandBuilder().setName('تحديد-روم-الاسهم')
     .setDescription('تحديد روم لوحة الأسعار المباشرة (تتحدث كل 30 ثانية)')
     .addChannelOption(o => o.setName('الروم').setDescription('روم لوحة الأسعار').setRequired(true).addChannelTypes(ChannelType.GuildText))),
+  adminOnly(new SlashCommandBuilder().setName('تغيير-سعر-سهم')
+    .setDescription('تغيير سعر سهم شركة يدوياً (للإدارة)')
+    .addStringOption(o => o.setName('الشركة').setDescription('الشركة اللي تبي تغير سعرها').setRequired(true)
+      .addChoices(...COMPANIES.map(c => ({ name: `${c.sym} | ${c.ar}`, value: c.sym }))))
+    .addIntegerOption(o => o.setName('السعر').setDescription(`السعر الجديد (من ${MIN_PRICE} إلى ${MAX_PRICE})`).setRequired(true)
+      .setMinValue(MIN_PRICE).setMaxValue(MAX_PRICE))
+    .addStringOption(o => o.setName('الخبر').setDescription('خبر يظهر مع التغيير في اللوحة والإشعارات (اختياري)').setMaxLength(100))),
 ].map(c => c.toJSON());
 
 /* ===================== بيانات السوق ===================== */
@@ -74,9 +103,12 @@ function tdb(db) {
     if (!t.market[c.sym]) {
       t.market[c.sym] = {
         price: START_PRICE, prev: START_PRICE, open: START_PRICE, high: START_PRICE, low: START_PRICE,
-        trend: 0, history: [START_PRICE], dayKey: dayKey(), updatedAt: new Date().toISOString(),
+        trend: 0, regime: 'flat', regimeLeft: 0, history: [START_PRICE], dayKey: dayKey(), updatedAt: new Date().toISOString(),
       };
     }
+    const m = t.market[c.sym];
+    if (!m.regime) m.regime = 'flat';
+    if (typeof m.regimeLeft !== 'number') m.regimeLeft = 0;
   }
   return t;
 }
@@ -93,6 +125,16 @@ function findCompany(input) {
 }
 
 /* ===================== حركة الأسعار (كل 30 ثانية) ===================== */
+// كل سهم يعيش في «توقع» لفترة: صاعد (يرتفع كثير) أو هابط (ينزل كثير) أو عرضي، وبعدها ينقلب لتوقع جديد.
+// الصعود والهبوط متساويين بالقوة، وعند الأسعار العالية جداً أو الواطية جداً يميل السهم للرجوع.
+function pickRegime(m) {
+  const r = Math.random();
+  let kind = r < 0.38 ? 'bull' : r < 0.76 ? 'bear' : 'flat';
+  if (m.price > MAX_PRICE * 0.5 && kind === 'bull') kind = 'bear'; // قريب من السقف
+  if (m.price < 25 && kind === 'bear') kind = 'bull';              // قريب من القاع
+  return { kind, left: REGIME_MIN + crypto.randomInt(REGIME_MAX - REGIME_MIN + 1) };
+}
+
 function tick() {
   const db = load();
   const t = tdb(db);
@@ -102,23 +144,37 @@ function tick() {
   const dk = dayKey();
   if (m.dayKey !== dk) { m.dayKey = dk; m.open = m.price; m.high = m.price; m.low = m.price; }
 
-  // مساحة الصعود: 1 عند سعر البداية وتقل لين توصل 0 عند أعلى سعر (عشان السهم ما يلزق بالسقف بسرعة)
-  const room = clamp(1 - Math.log(m.price / START_PRICE) / Math.log(MAX_PRICE / START_PRICE), 0, 1);
+  // التوقع الحالي للسهم
+  let outlook = null;
+  if (m.regimeLeft <= 0) {
+    const r = pickRegime(m);
+    if (r.kind !== m.regime && r.kind !== 'flat') outlook = r.kind;
+    m.regime = r.kind; m.regimeLeft = r.left;
+  }
+  m.regimeLeft--;
+  const drift = m.regime === 'bull' ? REGIME_DRIFT : m.regime === 'bear' ? -REGIME_DRIFT : 0;
 
-  // اتجاه عام بطيء يتغير مع الوقت (يعطي حركة أقرب للسوق الحقيقي)
-  m.trend = clamp(m.trend * 0.92 + (Math.random() - 0.5) * 0.5, -1, 1);
-  let pUp = 0.50 + RISE_BIAS * room + 0.18 * m.trend;
-  if (m.price > MAX_PRICE * 0.7) pUp -= 0.25; // قرب السقف ينزل أكثر
-  if (m.price < 30) pUp += 0.2;               // قرب القاع يطلع أكثر
+  // بعد عن سعر البداية (بالمقياس اللوغاريتمي): موجب لو السهم غالي، سالب لو رخيص
+  const z = clamp(Math.log(m.price / START_PRICE) / Math.log(MAX_PRICE / START_PRICE), -0.5, 1);
+
+  // اتجاه قصير يتغير بسرعة (ضوضاء السوق)
+  m.trend = clamp(m.trend * 0.85 + (Math.random() - 0.5) * 0.6, -1, 1);
+  const pUp = clamp(0.5 + drift + 0.12 * m.trend - 0.22 * z, 0.08, 0.92);
   let up = Math.random() < pUp;
 
-  let pct = 0.004 + Math.random() * Math.random() * 0.05; // غالباً حركة صغيرة
+  // حجم الحركة: غالباً 1-3% وأحياناً لين 8%، وإذا كانت مع التوقع تتكبر
+  const rnd = Math.random();
+  let pct = 0.01 + rnd * rnd * 0.07;
+  if ((m.regime === 'bull' && up) || (m.regime === 'bear' && !up)) pct *= 1.4;
+
+  // حدث قوي: قفزة أو انهيار
   let isNews = false;
-  if (Math.random() < 0.03) { // خبر قوي (أغلبه إيجابي)
-    pct = 0.10 + Math.random() * 0.15; isNews = true;
-    up = Math.random() < 0.55 + 0.15 * room;
+  if (Math.random() < SHOCK_CHANCE) {
+    isNews = true;
+    pct = 0.12 + Math.random() * 0.18;
+    up = Math.random() < clamp(0.5 + drift * 1.2 - 0.2 * z, 0.15, 0.85);
   }
-  pct *= up ? 1 + RISE_BOOST * room : 0.9; // الصعود أقوى من النزول
+
   let np = Math.round(m.price * (1 + (up ? pct : -pct)));
   if (np === m.price) np += up ? 1 : -1;
   np = clamp(np, MIN_PRICE, MAX_PRICE);
@@ -128,8 +184,12 @@ function tick() {
     const pool = np > m.price ? NEWS_UP : NEWS_DOWN;
     newsText = pool[crypto.randomInt(pool.length)].replace('{n}', co.ar);
     t.news.unshift({ sym: co.sym, up: np > m.price, text: newsText, at: new Date().toISOString() });
-    t.news.length = Math.min(t.news.length, 10);
+  } else if (outlook) {
+    const pool = outlook === 'bull' ? OUTLOOK_UP : OUTLOOK_DOWN;
+    newsText = pool[crypto.randomInt(pool.length)].replace('{n}', co.ar);
+    t.news.unshift({ sym: co.sym, up: outlook === 'bull', text: newsText, at: new Date().toISOString() });
   }
+  if (newsText) t.news.length = Math.min(t.news.length, 10);
 
   const before = m.price;
   m.prev = m.price; m.price = np;
@@ -139,6 +199,36 @@ function tick() {
   m.updatedAt = new Date().toISOString();
   save(db);
   return { co, before, price: np, open: m.open, high: m.high, low: m.low, news: newsText };
+}
+
+// تغيير السعر يدوياً من الإدارة
+function opSetPrice(sym, price, newsText) {
+  const db = load();
+  const t = tdb(db);
+  const co = COMPANIES.find(c => c.sym === sym);
+  if (!co) return { error: 'الشركة غير موجودة.' };
+  const m = t.market[sym];
+  const np = clamp(Math.round(Number(price)), MIN_PRICE, MAX_PRICE);
+  if (!Number.isFinite(np)) return { error: 'السعر غير صالح.' };
+  const before = m.price;
+  if (np === before) return { error: `سعر **${co.ar}** الحالي هو **${fmt(before)}** أصلاً.` };
+
+  const dk = dayKey();
+  if (m.dayKey !== dk) { m.dayKey = dk; m.open = before; m.high = before; m.low = before; }
+  m.prev = before; m.price = np;
+  m.high = Math.max(m.high, np); m.low = Math.min(m.low, np);
+  m.history.push(np);
+  if (m.history.length > HISTORY) m.history.splice(0, m.history.length - HISTORY);
+  m.regimeLeft = 0; // بعد التغيير اليدوي السهم ياخذ توقع جديد
+  m.updatedAt = new Date().toISOString();
+
+  const news = (newsText || '').trim() || null;
+  if (news) {
+    t.news.unshift({ sym, up: np > before, text: news, at: new Date().toISOString() });
+    t.news.length = Math.min(t.news.length, 10);
+  }
+  save(db);
+  return { co, before, price: np, news, open: m.open, high: m.high, low: m.low };
 }
 
 /* ===================== العمليات (متزامنة) ===================== */
@@ -461,7 +551,7 @@ function renderBoard(t) {
   const { Resvg } = require('@resvg/resvg-js');
   const resvg = new Resvg(buildBoardSvg(t), {
     font: {
-      fontFiles: [path.join(__dirname, 'fonts', 'DejaVuSans.ttf'), path.join(__dirname, 'fonts', 'DejaVuSans-Bold.ttf')],
+      fontFiles: [findFile('fonts', 'DejaVuSans.ttf'), findFile('fonts', 'DejaVuSans-Bold.ttf')],
       loadSystemFonts: false,
       defaultFontFamily: 'DejaVu Sans',
     },
@@ -580,6 +670,40 @@ async function handleCommand(i) {
     save(db);
     await i.reply({ content: `تم تحديد ${ch} كروم لوحة الأسعار المباشرة. راح تظهر خلال ثواني.`, flags: EPH });
     updateBoards().catch(e => console.error(e.message));
+    return true;
+  }
+  if (i.commandName === 'تغيير-سعر-سهم') {
+    if (!i.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      await i.reply({ embeds: [errEmbed('هذا الأمر للإدارة فقط.')], flags: EPH });
+      return true;
+    }
+    const r = opSetPrice(i.options.getString('الشركة'), i.options.getInteger('السعر'), i.options.getString('الخبر'));
+    if (r.error) { await i.reply({ embeds: [errEmbed(r.error)], flags: EPH }); return true; }
+    const diff = r.price - r.before;
+    await i.reply({
+      embeds: [tcard([
+        '# __Price Updated__',
+        '## __تم تغيير سعر السهم__',
+        LINE,
+        `**${r.co.ar}** (${r.co.sym})`,
+        LINE,
+      ].join('\n'), [
+        { name: 'السعر السابق', value: money(r.before), inline: true },
+        { name: 'السعر الجديد', value: money(r.price), inline: true },
+        { name: 'التغير', value: `${diff >= 0 ? '▲' : '▼'} ${signed(diff)} (${pctText(diff, r.before)})`, inline: true },
+        ...(r.news ? [{ name: 'الخبر', value: r.news }] : []),
+      ])],
+      flags: EPH,
+    });
+    // تحديث اللوحة وإشعار المشتركين بدون ما ننتظر
+    updateBoards().catch(e => console.error('لوحة الأسعار:', e.message));
+    notifyAlerts({ co: r.co, news: r.news }).catch(e => console.error('إشعارات الأسعار:', e.message));
+    await blog(i.guild, 'تداول | تغيير سعر سهم يدوي', [
+      { name: 'الإداري', value: `<@${i.user.id}>`, inline: true },
+      { name: 'الشركة', value: `${r.co.sym} | ${r.co.ar}`, inline: true },
+      { name: 'السعر', value: `${fmt(r.before)} ← ${fmt(r.price)}`, inline: true },
+      ...(r.news ? [{ name: 'الخبر', value: r.news }] : []),
+    ]);
     return true;
   }
   return false;
@@ -732,5 +856,5 @@ async function handle(i) {
 
 module.exports = {
   commands, handle, start, closePortfolioSync,
-  _t: { setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
+  _t: { setClient: c => { clientRef = c; }, tick, opSetPrice, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
 };

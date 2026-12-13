@@ -426,7 +426,7 @@ async function runQuestions(user, guild, dm) {
 }
 
 /* ===================== التفاعلات ===================== */
-client.on('interactionCreate', async interaction => {
+const mainHandler = async interaction => {
   try {
     if (await identity.handle(interaction, client)) return;
     if (await bank.handle(interaction, client)) return;
@@ -704,10 +704,28 @@ client.on('interactionCreate', async interaction => {
       return interaction.editReply({ content: '', embeds: [embed], components: [] });
     }
   } catch (err) {
-    console.error(err);
-    const payload = { content: 'صار خطأ غير متوقع.', flags: MessageFlags.Ephemeral };
-    if (interaction.deferred || interaction.replied) interaction.followUp(payload).catch(() => {});
-    else interaction.reply(payload).catch(() => {});
+    console.error(`[تفاعل فاشل] ${interaction.customId || interaction.commandName || interaction.type}:`, err);
+    await failSafe(interaction, 'صار خطأ غير متوقع، جرب مرة ثانية. لو تكرر كلم الإدارة.');
+  }
+};
+
+// يرد على التفاعل بأي طريقة مناسبة (حتى ما يطلع للعضو "فشل التفاعل" بدون سبب)
+async function failSafe(interaction, content) {
+  try {
+    if (!interaction.isRepliable?.()) return;
+    const payload = { content, flags: MessageFlags.Ephemeral };
+    if (interaction.deferred || interaction.replied) await interaction.followUp(payload);
+    else await interaction.reply(payload);
+  } catch { /* انتهت مهلة التفاعل */ }
+}
+
+client.on('interactionCreate', async interaction => {
+  await mainHandler(interaction);
+  // شبكة أمان: أي زر/قائمة/أمر داخل السيرفر ما رد عليه أي نظام (غالباً رسالة قديمة أو بنل ما اتحدث)
+  // رسائل الخاص مستثناة لأن أسئلة الخاص ترد عليها collectors
+  if (interaction.guild && !interaction.deferred && !interaction.replied) {
+    console.warn(`[تفاعل بدون رد] ${interaction.customId || interaction.commandName || interaction.type}`);
+    await failSafe(interaction, 'هذا الزر/القائمة **قديم أو غير مفعّل**. اطلب من الإدارة إعادة إرسال البنل بالأمر الخاص فيه.');
   }
 });
 
