@@ -31,6 +31,8 @@ const BOOSTED = { DTN: { pUp: 0, up: 1.0, down: 0.95, news: 0.02, drift: 0.002 }
 const COMPANY_TAX = 250000;            // ضريبة الدولة على الشركة الكبيرة (تنضاف لضرائب صاحبها)
 const COMPANY_TAX_PRICE = 100000;      // الشركة اللي سعر سهمها وصل هذا الرقم أو أكثر
 const COMPANY_TAX_EARNINGS = 100000;   // أو اللي إيراداتها (شراء الناس + قسمة الارتفاع) وصلت هذا الرقم أو أكثر
+const WEALTH_TAX_FROM = 250000000;      // ضريبة الثروات: أي حساب رصيده فوق هذا الرقم
+const WEALTH_TAX_RATE = 0.25;           // نسبة الضريبة على الجزء اللي فوق الرقم
 const MAX_COMPANIES = 12;     // أقصى عدد شركات بالسوق
 const START_PRICE = 100;      // سعر البداية لكل سهم
 const MIN_PRICE = 10;         // أقل سعر للسهم
@@ -694,7 +696,8 @@ function ownerPanel(t, last) {
     new StringSelectMenuBuilder().setCustomId('own_pick').setPlaceholder('اختر الشركة').addOptions(
       [{ label: 'إرسال رسالة', value: '__dm', description: 'رسالة مزخرفة بالخاص لأي شخص' },
         { label: 'ضرائب شركات', value: '__tax', description: `فرض ${fmt(COMPANY_TAX)} ضريبة على الشركات الكبيرة` },
-        ...cos.slice(0, 23).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
+        { label: 'ضريبة الثروات', value: '__wealth', description: `${WEALTH_TAX_RATE * 100}% على اللي فوق ${fmt(WEALTH_TAX_FROM)} بالحساب` },
+        ...cos.slice(0, 22).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
   return { embeds: [e], components: [row] };
 }
 
@@ -717,6 +720,24 @@ async function handleOwnerPick(i) {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('body').setLabel('نص الرسالة')
         .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1800)),
     ));
+  }
+  if (i.values[0] === '__wealth') {
+    const db0 = load(); const t0 = tdb(db0);
+    const list = wealthTaxable(db0);
+    if (!list.length) return i.update(ownerPanel(t0, `ضريبة الثروات: ما فيه حساب فوق ${fmt(WEALTH_TAX_FROM)}`));
+    return i.reply({
+      embeds: [tcard([
+        '# __Wealth Tax__', '## __ضريبة الثروات__', LINE,
+        `راح تنفرض ضريبة **${WEALTH_TAX_RATE * 100}%** على الجزء اللي فوق **${money(WEALTH_TAX_FROM)}** من رصيد كل حساب بنكي من هذي. تنضاف لضرائب صاحب الحساب وعليه يدفعها خلال 24 ساعة وإلا تتجمد خدماته، ويوصله إشعار بالخاص.`,
+        LINE,
+        `**عدد الحسابات:** ${fmt(list.length)}`,
+        `**إجمالي الضرائب:** ${money(list.reduce((n, x) => n + x.tax, 0))}`,
+      ].join('\n'), list.slice(0, 20).map(x => ({ name: x.name, value: `الرصيد: **${fmt(x.balance)}**\nالضريبة: **${fmt(x.tax)}**`, inline: true })))],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('own_wtaxok').setLabel(`تأكيد الفرض (${list.length} حساب)`).setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('own_wtaxno').setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
+      )],
+    });
   }
   if (i.values[0] === '__tax') {
     const db0 = load(); const t0 = tdb(db0);
@@ -795,6 +816,52 @@ async function handleOwnerTaxButton(i) {
     components: [],
   });
   for (const x of res) { await notifyCompanyTax(x); await new Promise(r => setTimeout(r, 300)); }
+}
+
+/* ---- ضريبة الثروات: أي حساب رصيده فوق 250 مليون ---- */
+function wealthTaxable(db) {
+  const out = [];
+  for (const acct of Object.values(bank.api.bankDb(db).accounts)) {
+    if (acct.balance <= WEALTH_TAX_FROM) continue;
+    const tax = Math.round((acct.balance - WEALTH_TAX_FROM) * WEALTH_TAX_RATE);
+    if (tax < 1) continue;
+    out.push({ acct, userId: acct.userId, guildId: acct.guildId, balance: acct.balance, tax, name: db.ids[k(acct.guildId, acct.userId)]?.name || acct.userId });
+  }
+  return out.sort((a, b) => b.balance - a.balance);
+}
+
+function applyWealthTax() {
+  const db = load();
+  const list = wealthTaxable(db);
+  for (const x of list) bank.api.addTaxFlat(x.acct, x.tax);
+  if (list.length) save(db);
+  return list.map(x => ({ userId: x.userId, balance: x.balance, tax: x.tax, taxDue: x.acct.taxDue }));
+}
+
+async function notifyWealthTax(x) {
+  if (!clientRef) return;
+  const e = tcard([
+    '# __Wealth Tax__',
+    '## __ضريبة الثروات__',
+    LINE,
+    `تجاوز رصيدك البنكي **${money(WEALTH_TAX_FROM)}** (رصيدك **${money(x.balance)}**).`,
+    `فرضت الدولة عليك ضريبة **${money(x.tax)}** (${WEALTH_TAX_RATE * 100}% من الزيادة).`,
+    `إجمالي ضرائبك المستحقة الحين: **${money(x.taxDue)}**.`,
+    '**ادفعها خلال 24 ساعة من نظام المستثمرين (دفع ضرائب الدولة) وإلا تتجمد حساباتك وخدماتك.**',
+    LINE,
+  ].join('\n'));
+  try { const u = await clientRef.users.fetch(x.userId); await u.send({ embeds: [e] }); } catch { /* الخاص مقفل */ }
+}
+
+async function handleOwnerWealthButton(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  if (i.customId === 'own_wtaxno') return i.update({ content: 'تم الإلغاء.', embeds: [], components: [] });
+  const res = applyWealthTax();
+  await i.update({
+    embeds: [tcard(`# __Done__\n## __تم فرض ضريبة الثروات__\n${LINE}\nتم فرض الضريبة على **${res.length}** حساب. الإجمالي: **${money(res.reduce((n, x) => n + x.tax, 0))}**.\nوصل إشعار لكل صاحب حساب.`)],
+    components: [],
+  });
+  for (const x of res) { await notifyWealthTax(x); await new Promise(r => setTimeout(r, 300)); }
 }
 
 // يوصل صاحب الشركة إشعار بالخاص لما أحد يشتري من أسهمها وتنزل له فلوس
@@ -1063,11 +1130,12 @@ async function handle(i) {
   if (i.isModalSubmit() && i.customId.startsWith('own_set:')) { await handleOwnerSet(i); return true; }
   if (i.isModalSubmit() && i.customId === 'own_dm') { await handleOwnerDm(i); return true; }
   if (i.isButton() && (i.customId === 'own_taxok' || i.customId === 'own_taxno')) { await handleOwnerTaxButton(i); return true; }
+  if (i.isButton() && (i.customId === 'own_wtaxok' || i.customId === 'own_wtaxno')) { await handleOwnerWealthButton(i); return true; }
   return false;
 }
 
 module.exports = {
   commands, handle, start, closePortfolioSync, handleOwnerMessage,
   api: { addCompany: opAddCompany, portfolioSummary, refreshBoards: () => updateBoards(), COMPANIES, MIN_PRICE, MAX_PRICE, MAX_COMPANIES },
-  _t: { taxableCompanies, applyCompanyTax, notifyFounderBuy, notifyCompanyTax, handleOwnerTaxButton, handleOwnerDm, notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
+  _t: { wealthTaxable, applyWealthTax, notifyWealthTax, handleOwnerWealthButton, taxableCompanies, applyCompanyTax, notifyFounderBuy, notifyCompanyTax, handleOwnerTaxButton, handleOwnerDm, notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
 };
