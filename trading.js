@@ -697,14 +697,12 @@ async function handleOwnerPick(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
   if (i.values[0] === '__audit') {
     return i.showModal(new ModalBuilder().setCustomId('own_audit').setTitle('كشف حركة أموال شخصية').addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('uid').setLabel('ايدي ديسكورد للشخصية').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('gid').setLabel('ايدي السيرفر').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('search').setLabel('اسم الهوية أو رقم الهوية أو آيبان أو آيدي ديسكورد').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80)),
     ));
   }
   if (i.values[0] === '__fullreset') {
     return i.showModal(new ModalBuilder().setCustomId('own_fullreset').setTitle('تصفير شامل للاعب').addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('uid').setLabel('ايدي ديسكورد للاعب').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('gid').setLabel('ايدي السيرفر').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('search').setLabel('اسم الهوية أو رقم الهوية أو آيبان أو آيدي ديسكورد').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80)),
     ));
   }
   if (i.values[0] === '__delstock') {
@@ -778,13 +776,9 @@ async function handleOwnerPick(i) {
       { name: 'إجمالي الكاش', value: money(totalCash), inline: true },
       { name: 'إجمالي أموال الجميع', value: money(totalBank + totalCash), inline: true },
     );
-    await i.reply({ content: 'تم إنشاء كشف الأرصدة وإرساله في الخاص.', ephemeral: true });
-    try {
-      for (let start = 0; start < pages.length; start += 10) {
-        await i.user.send({ embeds: pages.slice(start, start + 10) });
-      }
-    } catch {
-      return i.followUp({ content: 'تعذر إرسال الكشف في الخاص. فعّل استقبال الرسائل الخاصة من أعضاء السيرفر ثم جرّب مرة ثانية.', ephemeral: true });
+    await i.reply({ content: `تم إنشاء كشف الأرصدة. عدد الصفحات: ${pages.length}. يظهر الكشف لك وحدك هنا.`, embeds: pages.slice(0, 10), ephemeral: true });
+    for (let start = 10; start < pages.length; start += 10) {
+      await i.followUp({ embeds: pages.slice(start, start + 10), ephemeral: true });
     }
     return;
   }
@@ -1001,19 +995,48 @@ async function handleOwnerTaxConfirm(i) {
   }
 }
 
+function resolveOwnerPlayer(db, rawQuery) {
+  const q = normDigits(String(rawQuery || '')).trim();
+  if (!q) return { error: 'اكتب اسم الهوية أو رقم الهوية أو الآيبان أو آيدي ديسكورد.' };
+  const accounts = Object.values(db.bank?.accounts || {});
+  const ids = Object.entries(db.ids || {});
+  let matches = [];
+  const mention = q.match(/^<@!?(\d{17,20})>$/);
+  const discordId = mention ? mention[1] : (/^\d{17,20}$/.test(q) ? q : null);
+  if (discordId) {
+    const keys = new Set([...accounts.filter(a => a.userId === discordId).map(a => `${a.guildId}:${a.userId}`), ...ids.filter(([,r]) => r.userId === discordId).map(([key]) => key)]);
+    matches = [...keys].map(key => { const [guildId,userId] = key.split(':'); return {guildId,userId}; });
+  } else if (/^\d{4}$/.test(q)) {
+    matches = accounts.filter(a => String(a.iban) === q).map(a => ({guildId:a.guildId,userId:a.userId}));
+  } else if (/^\d{6}$/.test(q)) {
+    matches = ids.filter(([,r]) => String(r.idNumber) === q && r.status === 'accepted').map(([key]) => { const [guildId,userId] = key.split(':'); return {guildId,userId}; });
+  } else {
+    const target = normAr(q).replace(/\s+/g,' ').trim();
+    matches = ids.filter(([,r]) => r.status === 'accepted' && normAr(String(r.name || '')).replace(/\s+/g,' ').trim() === target)
+      .map(([key]) => { const [guildId,userId] = key.split(':'); return {guildId,userId}; });
+    if (!matches.length && target.length >= 3) {
+      matches = ids.filter(([,r]) => r.status === 'accepted' && normAr(String(r.name || '')).includes(target))
+        .map(([key]) => { const [guildId,userId] = key.split(':'); return {guildId,userId}; });
+    }
+  }
+  const unique = [...new Map(matches.map(x => [`${x.guildId}:${x.userId}`,x])).values()];
+  if (!unique.length) return { error: 'ما لقيت شخصية مطابقة. جرّب اسم الهوية كاملًا أو رقم الهوية أو الآيبان أو آيدي ديسكورد.' };
+  if (unique.length > 1) return { error: `النتيجة غير محددة؛ لقيت ${unique.length} شخصيات بنفس البحث. استخدم رقم الهوية أو الآيبان أو آيدي ديسكورد.` };
+  return unique[0];
+}
+
 async function handleOwnerMoneyAudit(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
-  const userId = i.fields.getTextInputValue('uid').trim();
-  const guildId = i.fields.getTextInputValue('gid').trim();
-  if (!/^\d{15,25}$/.test(userId) || !/^\d{15,25}$/.test(guildId)) {
-    return i.reply({ content: 'تأكد من آيدي اللاعب وآيدي السيرفر؛ لازم تكون أرقام ديسكورد صحيحة.', ephemeral: true });
-  }
+  const db = load();
+  const found = resolveOwnerPlayer(db, i.fields.getTextInputValue('search'));
+  if (found.error) return i.reply({ content: found.error, ephemeral: true });
+  const { userId, guildId } = found;
   await i.deferReply({ ephemeral: true });
-  const db = load(), key = `${guildId}:${userId}`;
+  const key = `${guildId}:${userId}`;
   const acct = db.bank?.accounts?.[key];
   const idr = db.ids?.[key];
   const pf = db.trade?.portfolios?.[key];
-  if (!acct && !pf && !idr) return i.editReply('ما لقيت بيانات مالية أو شخصية لهذا اللاعب في السيرفر المحدد.');
+  if (!acct && !pf && !idr) return i.editReply('ما لقيت بيانات مالية أو شخصية لهذا اللاعب.');
 
   const txLabels = { transfer_out:'تحويل صادر', transfer_in:'تحويل وارد', deposit:'إيداع من الكاش للبنك', withdraw:'سحب من البنك للكاش', loan_in:'إيداع قرض', admin_add:'إضافة من الإدارة', admin_remove:'خصم من الإدارة', zero:'تصفير الحساب', gift:'هدية من الدولة', distribute:'توزيع مالي من الدولة', loan_pay:'تسديد قرض', tax_pay:'دفع ضريبة', state_fee:'رسوم الدولة', invest_out:'استثمار', invest_in:'عائد استثمار', company_income:'دخل مؤسس شركة أسهم', company_rise:'قسمة ارتفاع سهم', co_res:'شراء موارد شركة', co_sale:'بيع منتجات شركة' };
   const tx = (acct?.tx || []).filter(x => !['trade_buy','trade_sell'].includes(x.type)).map(x => ({
@@ -1042,7 +1065,6 @@ async function handleOwnerMoneyAudit(i) {
     pages.push(tcard([
       '# __Personal Money Audit__', '## __كشف حركة أموال الشخصية__', LINE,
       `**الشخصية:** ${idr?.name || acct?.name || 'بدون اسم'} | <@${userId}>`,
-      `**السيرفر:** ${guildId}`,
       `**البنك الحالي:** ${money(acct?.balance || 0)} | **الكاش الحالي:** ${money(acct?.cash || 0)}`,
       `**إجمالي الداخل المسجل:** ${money(totalIn)} | **إجمالي الخارج المسجل:** ${money(totalOut)}`,
       `**عدد العمليات المعروضة:** ${fmt(events.length)} | **الصفحة:** ${n+1}/${chunks.length}`,
@@ -1052,20 +1074,19 @@ async function handleOwnerMoneyAudit(i) {
       '**ملاحظة مهمة:** هذا الكشف يعرض السجلات الموجودة حاليًا فقط. سجل البنك يحتفظ بآخر 1000 عملية، وسجل تداول الأسهم يحتفظ بآخر 1000 عملية؛ لذلك لا يمكن استرجاع عمليات قديمة تم حذفها تلقائيًا أو عمليات لم تكن تُسجّل وقت حدوثها.'
     ].join('\n')));
   }
-  await i.editReply({ content: 'جهزت كشف الحركة المالية وأرسلته لك بالخاص.' });
-  try {
-    for (let n=0; n<pages.length; n+=10) await i.user.send({ embeds: pages.slice(n,n+10) });
-  } catch {
-    return i.followUp({ content: 'تعذر إرسال الكشف بالخاص. فعّل استقبال الرسائل الخاصة من أعضاء السيرفر ثم أعد المحاولة.', ephemeral: true });
+  await i.editReply({ content: `جهزت كشف الحركة المالية. عدد الصفحات: ${pages.length}. الكشف ظاهر لك وحدك هنا.`, embeds: pages.slice(0, 10) });
+  for (let n = 10; n < pages.length; n += 10) {
+    await i.followUp({ embeds: pages.slice(n, n + 10), ephemeral: true });
   }
 }
 
 async function handleOwnerFullResetModal(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
-  const userId = normDigits(i.fields.getTextInputValue('uid').trim());
-  const guildId = normDigits(i.fields.getTextInputValue('gid').trim());
-  if (!/^\d{17,20}$/.test(userId) || !/^\d{17,20}$/.test(guildId)) return i.reply({ content: 'تأكد من ايدي اللاعب وايدي السيرفر؛ يجب أن يكون كل منهما 17 إلى 20 رقمًا.', ephemeral: true });
-  const db = load(), key = k(guildId, userId);
+  const db = load();
+  const found = resolveOwnerPlayer(db, i.fields.getTextInputValue('search'));
+  if (found.error) return i.reply({ content: found.error, ephemeral: true });
+  const { userId, guildId } = found;
+  const key = k(guildId, userId);
   const acct = db.bank?.accounts?.[key];
   const idr = db.ids?.[key];
   const name = idr?.name || acct?.name || 'لا توجد هوية مسجلة';
@@ -1077,12 +1098,12 @@ async function handleOwnerFullResetModal(i) {
   const ownedMoney = (Number(acct?.balance) || 0) + (Number(acct?.cash) || 0);
   const token = `${guildId}:${userId}`;
   return i.reply({ embeds: [tcard(['# __Full Player Reset__', '## __معاينة التصفير الشامل__', LINE,
-    `**اللاعب:** <@${userId}>`, `**الهوية:** ${name}`, `**السيرفر:** ${guildId}`,
+    `**اللاعب:** <@${userId}>`, `**الهوية:** ${name}`, `**رقم الهوية:** ${idr?.idNumber || 'غير مسجل'}`, `**الآيبان:** ${acct?.iban || 'لا يوجد'}`,
     `**البنك:** ${money(acct?.balance || 0)} | **الكاش:** ${money(acct?.cash || 0)} | **الإجمالي:** ${money(ownedMoney)}`,
     `**شركات الإنتاج:** ${fmt(cos.length)} | **العقارات/الأصول:** ${fmt(assets.length)}`,
     `**شركات الأسهم المملوكة:** ${fmt(stocks.length)} | **رموز في محفظته:** ${fmt(holdings)}`,
     '**سيُحذف كذلك:** الهوية والشخصية، القروض، الضرائب، محفظة الأسهم والتنبيهات، صفة المستثمر وطلباته، وسجلات التفعيل المرتبطة.',
-    LINE, '**تحذير:** العملية نهائية وتمسح بيانات هذا اللاعب في هذا السيرفر فقط. اضغط تأكيد التصفير للمتابعة.**'].join('\n'))], components: [new ActionRowBuilder().addComponents(
+    LINE, '**تحذير:** العملية نهائية وتمسح بيانات هذا اللاعب في بيانات الشخصية المسجلة. اضغط تأكيد التصفير للمتابعة.**'].join('\n'))], components: [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`own_fullresetok:${token}`).setLabel('تأكيد التصفير الشامل').setStyle(ButtonStyle.Danger),
       new ButtonBuilder().setCustomId('own_fullresetno').setLabel('إلغاء').setStyle(ButtonStyle.Secondary))], ephemeral: true });
 }
@@ -1124,7 +1145,7 @@ async function handleOwnerFullResetButton(i) {
   if (db.invest?.investors) delete db.invest.investors[key];
   for (const item of Object.values(db.invest?.items || {})) if (item.guildId === guildId && item.userId === userId && item.status === 'active') item.status = 'void';
   save(db);
-  return i.update({ content: `تم التصفير الشامل للاعب <@${userId}>. حُذف رصيد قدره **${money(moneyTotal)}**، و${fmt(removedProduction.size)} شركة إنتاج، و${fmt(removedSymbols.size)} شركة أسهم، وكل السجلات والممتلكات المرتبطة به في السيرفر المحدد.`, embeds: [], components: [] });
+  return i.update({ content: `تم التصفير الشامل للاعب <@${userId}>. حُذف رصيد قدره **${money(moneyTotal)}**، و${fmt(removedProduction.size)} شركة إنتاج، و${fmt(removedSymbols.size)} شركة أسهم، وكل السجلات والممتلكات المرتبطة به.`, embeds: [], components: [] });
 }
 
 async function handleOwnerDeleteStockPick(i) {
@@ -1192,7 +1213,13 @@ async function handleOwnerDeleteCompanyButton(i) {
   const productQty = Object.values(co.inv?.prod || {}).reduce((n, x) => n + (Number(x.qty) || 0), 0);
   let cancelled = 0;
   for (const [key, transfer] of Object.entries(C.transfers || {})) {
-    if (transfer?.companyId === id && transfer.status === 'pending') { delete C.transfers[key]; cancelled++; }
+    if (String(transfer?.companyId) === String(id)) { delete C.transfers[key]; cancelled++; }
+  }
+  // إزالة أي طلب أو سجل تشغيلي مرتبط بالشركة، سواء كان معلقًا أو منتهيًا.
+  if (C.assets && typeof C.assets === 'object') {
+    for (const [assetId, asset] of Object.entries(C.assets)) {
+      if (String(asset?.companyId) === String(id)) delete C.assets[assetId];
+    }
   }
   delete C.companies[id]; // يحذف الشركة ومخزونها وبيانات مصنعها وأصولها التشغيلية المضمّنة
   save(db);
