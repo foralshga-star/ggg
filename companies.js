@@ -1,0 +1,511 @@
+// نظام شركات دريفت (عقارات / نفط / اتصالات + شركات الأسهم)
+const {
+  EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
+  AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags,
+} = require('discord.js');
+const { load, save, banner } = require('./store');
+const bank = require('./bank');
+const trading = require('./trading');
+const { gate, liteGate, pushTx, genRef, blog, errEmbed, money, fmt, LINE, normAr, normDigits, addTax, TAX_RATE } = bank.api;
+
+/* ===================== الإعدادات ===================== */
+const COLOR = 0x808080; // رصاصي
+const BRAND = 'Drift Time Companies';
+const FOOTER = { text: 'DRF SYSTEM | Drift Time Companies' };
+const EPH = MessageFlags.Ephemeral;
+const TICK_MS = 30 * 1000;        // كل كم ثانية تتحرك الأسعار
+const MAX_QTY = 1000000;          // أقصى كمية للأمر الواحد
+const HISTORY = 60;               // نقاط تاريخ السعر المحفوظة (متابع الأسعار)
+const RES_MIN = 100, RES_MAX = 200; // سعر المورد الواحد
+
+// الصناعات المتوفرة. (العقارات حسب طلبك، والنفط والاتصالات أرقامها مبدئية وتتعدل من هنا)
+const INDUSTRIES = {
+  estate: {
+    name: 'عقارات',
+    resources: [{ id: 'cement', name: 'أسمنت' }, { id: 'tile', name: 'بلاط' }, { id: 'brick', name: 'طوبة' }, { id: 'steel', name: 'حديد' }, { id: 'land', name: 'أرض' }],
+    products: [
+      { id: 'apartment', name: 'شقة', need: 500, base: 550000 },
+      { id: 'house', name: 'بيت', need: 1000, base: 1100000 },
+      { id: 'villa', name: 'فيلا', need: 2000, base: 2200000 },
+      { id: 'mansion', name: 'قصر', need: 5000, base: 5500000 },
+    ],
+    // أسعار العقارات: ترتفع كثير وتنزل خفيف
+    profile: { up: 0.65, upMin: 0.005, upMax: 0.04, downMin: 0.003, downMax: 0.02, lo: 0.8, hi: 10 },
+  },
+  oil: {
+    name: 'نفط',
+    resources: [{ id: 'rig', name: 'معدات حفر' }, { id: 'fuel', name: 'وقود' }, { id: 'chem', name: 'مواد كيميائية' }],
+    products: [
+      { id: 'crude', name: 'برميل خام', need: 300, base: 200000 },
+      { id: 'diesel', name: 'ديزل', need: 800, base: 520000 },
+      { id: 'gas', name: 'بنزين', need: 1500, base: 1000000 },
+    ],
+    profile: { up: 0.5, upMin: 0.05, upMax: 0.5, downMin: 0.05, downMax: 0.5, lo: 0.4, hi: 4 },
+  },
+  telecom: {
+    name: 'اتصالات',
+    resources: [{ id: 'tower', name: 'أبراج' }, { id: 'fiber', name: 'ألياف' }, { id: 'device', name: 'أجهزة' }],
+    products: [
+      { id: 'plan', name: 'باقة اتصال', need: 300, base: 190000 },
+      { id: 'local', name: 'شبكة محلية', need: 1000, base: 650000 },
+      { id: 'national', name: 'شبكة وطنية', need: 3000, base: 1900000 },
+    ],
+    profile: { up: 0.56, upMin: 0.01, upMax: 0.1, downMin: 0.01, downMax: 0.06, lo: 0.7, hi: 3 },
+  },
+};
+const MAX_STOCK_COMPANIES = 5; // شركات الأسهم للشخص الواحد (يتحكم فيها trading.js)
+
+/* ===================== الأوامر ===================== */
+const commands = [
+  new SlashCommandBuilder().setName('شركات')
+    .setDescription('إرسال بنل نظام شركات دريفت في الروم')
+    .addChannelOption(o => o.setName('الروم').setDescription('الروم اللي يرسل فيه (اختياري)').addChannelTypes(ChannelType.GuildText))
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+].map(c => c.toJSON());
+
+/* ===================== البيانات ===================== */
+const k = (g, u) => `${g}:${u}`;
+const norm = s => normAr(normDigits(String(s))).replace(/\s+/g, ' ');
+const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+const rnd = (a, b) => a + Math.random() * (b - a);
+const signed = n => (n > 0 ? `+${fmt(n)}` : n < 0 ? `-${fmt(-n)}` : '0');
+const pctText = (a, b) => (b ? `${a >= 0 ? '+' : '-'}${Math.abs((a / b) * 100).toFixed(1)}%` : '0.0%');
+
+function cdb(db) {
+  db.cos ||= {};
+  const C = db.cos;
+  C.companies ||= {}; C.seq ||= 0; C.res ||= {}; C.prod ||= {};
+  for (const [sid, ind] of Object.entries(INDUSTRIES)) {
+    for (const r of ind.resources) C.res[`${sid}.${r.id}`] ||= { price: Math.round(rnd(RES_MIN, RES_MAX)) };
+    for (const p of ind.products) {
+      C.prod[`${sid}.${p.id}`] ||= { price: p.base, prev: p.base, base: p.base, history: [p.base] };
+    }
+  }
+  return C;
+}
+
+const indOf = c => INDUSTRIES[c.sector];
+const isInvestor = (db, g, u) => !!db.invest?.investors?.[k(g, u)];
+const myCompanies = (C, g, u) => Object.values(C.companies).filter(c => c.guildId === g && c.owner === u);
+
+function findByName(list, text) {
+  const q = norm(text);
+  return list.find(x => norm(x.name) === q || x.id === q) || list.find(x => q.length >= 2 && norm(x.name).includes(q));
+}
+
+/* ===================== حركة الأسعار ===================== */
+function tick() {
+  const db = load();
+  const C = cdb(db);
+  for (const [sid, ind] of Object.entries(INDUSTRIES)) {
+    for (const r of ind.resources) { // الموارد تتحرك بين 100 و200
+      const m = C.res[`${sid}.${r.id}`];
+      let np = Math.round(m.price * (1 + (Math.random() - 0.5) * 0.04));
+      if (np === m.price) np += Math.random() < 0.5 ? -1 : 1;
+      m.price = clamp(np, RES_MIN, RES_MAX);
+    }
+    const pf = ind.profile;
+    for (const p of ind.products) {
+      const m = C.prod[`${sid}.${p.id}`];
+      const nearCap = m.price > p.base * pf.hi * 0.9;
+      const up = Math.random() < (nearCap ? 0.5 : pf.up); // قرب السقف يهدأ الصعود
+      const mag = (up ? rnd(pf.upMin, pf.upMax) : rnd(pf.downMin, pf.downMax)) / 100;
+      let np = Math.round(m.price * (1 + (up ? mag : -mag)));
+      if (np === m.price) np += up ? 1 : -1;
+      m.prev = m.price;
+      m.price = clamp(np, Math.round(p.base * pf.lo), Math.round(p.base * pf.hi));
+      m.history.push(m.price);
+      if (m.history.length > HISTORY) m.history.splice(0, m.history.length - HISTORY);
+    }
+  }
+  save(db);
+}
+
+/* ===================== العمليات (متزامنة) ===================== */
+function parseQty(text, allowAll) {
+  const s = normDigits(String(text || '')).replace(/[,،٬\s]/g, '');
+  if (allowAll && ['الكل', 'كل', 'all'].includes(s.toLowerCase())) return { all: true };
+  if (!/^\d{1,9}$/.test(s) || Number(s) < 1) return { error: 'اكتب الكمية **بالأرقام فقط** (رقم صحيح من 1 وفوق).' };
+  if (Number(s) > MAX_QTY) return { error: `الحد الأقصى للأمر الواحد **${fmt(MAX_QTY)}**.` };
+  return { value: Number(s) };
+}
+
+function opCreate(g, u, sector, name) {
+  const db = load();
+  const gt = gate(db, g, u);
+  if (gt.error) return gt;
+  if (!isInvestor(db, g, u)) return { error: 'إنشاء الشركات **للمستثمرين فقط**.\nصِر مستثمر من **نظام المستثمرين** أول.' };
+  const ind = INDUSTRIES[sector];
+  if (!ind) return { error: 'نوع الشركة غير متوفر.' };
+  name = String(name || '').trim().replace(/\s+/g, ' ');
+  if (name.length < 2 || name.length > 40) return { error: 'اسم الشركة لازم يكون من **2 إلى 40** حرف.' };
+  const C = cdb(db);
+  if (myCompanies(C, g, u).some(c => c.sector === sector)) return { error: `عندك شركة **${ind.name}** بالفعل.` };
+  if (Object.values(C.companies).some(c => c.guildId === g && norm(c.name) === norm(name))) return { error: 'يوجد شركة بنفس الاسم.' };
+  const id = `C${++C.seq}`;
+  const co = { id, guildId: g, owner: u, sector, name, createdAt: new Date().toISOString(), inv: { res: {}, prod: {} }, made: 0, sold: 0, revenue: 0, profit: 0 };
+  C.companies[id] = co;
+  save(db);
+  return { co, ind, idr: gt.idr };
+}
+
+function opBuyRes(g, u, cid, rid, qtyText) {
+  const db = load();
+  const gt = gate(db, g, u);
+  if (gt.error) return gt;
+  const C = cdb(db);
+  const co = C.companies[cid];
+  if (!co || co.owner !== u || co.guildId !== g) return { error: 'هذي الشركة مو لك أو انحذفت.' };
+  const ind = indOf(co);
+  const r = ind.resources.find(x => x.id === rid);
+  if (!r) return { error: 'المورد غير متوفر.' };
+  const q = parseQty(qtyText, false);
+  if (q.error) return q;
+  const price = C.res[`${co.sector}.${rid}`].price, total = price * q.value;
+  if (gt.acct.balance < total) return { error: `رصيدك البنكي **غير كافي**.\nالإجمالي: **${money(total)}** (${fmt(q.value)} × ${fmt(price)})\nرصيدك: **${money(gt.acct.balance)}**.` };
+  gt.acct.balance -= total;
+  const ref = genRef();
+  pushTx(gt.acct, { type: 'co_res', amount: total, ref, note: `${fmt(q.value)} × ${r.name}` });
+  const slot = (co.inv.res[rid] ||= { qty: 0, cost: 0 });
+  slot.qty += q.value; slot.cost += total;
+  save(db);
+  return { co, r, qty: q.value, price, total, held: slot.qty, balance: gt.acct.balance, ref, idr: gt.idr };
+}
+
+function opCraft(g, u, cid, pid, qtyText) {
+  const db = load();
+  const gt = gate(db, g, u);
+  if (gt.error) return gt;
+  const C = cdb(db);
+  const co = C.companies[cid];
+  if (!co || co.owner !== u || co.guildId !== g) return { error: 'هذي الشركة مو لك أو انحذفت.' };
+  const ind = indOf(co);
+  const p = ind.products.find(x => x.id === pid);
+  if (!p) return { error: 'المنتج غير متوفر.' };
+  const q = parseQty(qtyText, false);
+  if (q.error) return q;
+  const missing = [];
+  for (const r of ind.resources) {
+    const need = p.need * q.value, have = co.inv.res[r.id]?.qty || 0;
+    if (have < need) missing.push(`${r.name}: ناقصك **${fmt(need - have)}** (عندك ${fmt(have)} من ${fmt(need)})`);
+  }
+  if (missing.length) return { error: `ما تكفي الموارد لتصنيع **${fmt(q.value)} ${p.name}** (كل ${p.name} يحتاج ${fmt(p.need)} من كل مورد):\n${missing.join('\n')}` };
+  let cost = 0;
+  for (const r of ind.resources) {
+    const slot = co.inv.res[r.id], use = p.need * q.value;
+    const part = slot.cost * (use / slot.qty);
+    cost += part; slot.qty -= use; slot.cost -= part;
+    if (slot.qty <= 0) delete co.inv.res[r.id];
+  }
+  const out = (co.inv.prod[pid] ||= { qty: 0, cost: 0 });
+  out.qty += q.value; out.cost += cost;
+  co.made += q.value;
+  save(db);
+  return { co, p, qty: q.value, cost: Math.round(cost), stock: out.qty, idr: gt.idr };
+}
+
+function opSell(g, u, cid, pid, qtyText) {
+  const db = load();
+  const gt = gate(db, g, u);
+  if (gt.error) return gt;
+  const C = cdb(db);
+  const co = C.companies[cid];
+  if (!co || co.owner !== u || co.guildId !== g) return { error: 'هذي الشركة مو لك أو انحذفت.' };
+  const ind = indOf(co);
+  const p = ind.products.find(x => x.id === pid);
+  const slot = co.inv.prod[pid];
+  if (!p || !slot || slot.qty < 1) return { error: `ما عندك **${p?.name || 'منتجات'}** جاهزة للبيع. صنّعها أول.` };
+  const q = parseQty(qtyText, true);
+  if (q.error) return q;
+  const qty = q.all ? slot.qty : q.value;
+  if (qty > slot.qty) return { error: `عندك **${fmt(slot.qty)}** ${p.name} فقط.` };
+  const price = C.prod[`${co.sector}.${pid}`].price, total = price * qty;
+  if (gt.acct.balance + total > bank.api.MAX_BALANCE) return { error: 'ما نقدر نكمل البيع على هذا الحساب.' };
+  const costPart = slot.cost * (qty / slot.qty);
+  const pl = Math.round(total - costPart);
+  slot.qty -= qty; slot.cost -= costPart;
+  if (slot.qty <= 0) delete co.inv.prod[pid];
+  gt.acct.balance += total;
+  const tax = pl > 0 ? addTax(gt.acct, pl) : 0; // ضريبة الدولة 25% من الربح
+  const ref = genRef();
+  pushTx(gt.acct, { type: 'co_sale', amount: total, ref, note: `${fmt(qty)} × ${p.name} @ ${fmt(price)}` });
+  co.sold += qty; co.revenue += total; co.profit += pl;
+  save(db);
+  return { co, p, qty, price, total, pl, tax, balance: gt.acct.balance, ref, idr: gt.idr };
+}
+
+function opStock(g, u, { name, sym, price }) {
+  const db = load();
+  const gt = gate(db, g, u);
+  if (gt.error) return gt;
+  if (!isInvestor(db, g, u)) return { error: 'إنشاء الشركات **للمستثمرين فقط**.\nصِر مستثمر من **نظام المستثمرين** أول.' };
+  const r = trading.api.addCompany(g, u, { name, sym, price });
+  return r.error ? r : { ...r, idr: gt.idr };
+}
+
+// يستخدمه نظام حذف الشخصية
+function closeSync(db, guildId, userId) {
+  const C = cdb(db);
+  for (const c of Object.values(C.companies)) if (c.guildId === guildId && c.owner === userId) delete C.companies[c.id];
+}
+
+/* ===================== الواجهات ===================== */
+function ccard(desc, fields) {
+  const e = new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND }).setDescription(desc).setFooter(FOOTER).setTimestamp();
+  if (fields?.length) e.addFields(fields);
+  return e;
+}
+
+function menuRow() {
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId('co_menu').setPlaceholder('اختر من نظام الشركات')
+      .addOptions(
+        { label: 'إنشاء شركة', value: 'create', description: 'شركة أسهم أو عقارات أو نفط أو اتصالات (للمستثمرين)' },
+        { label: 'شركاتي', value: 'mine', description: 'مخزونك وموراد شركاتك وأرباحك' },
+        { label: 'شراء موارد', value: 'buy', description: 'اشترِ موارد التصنيع لشركتك' },
+        { label: 'تصنيع', value: 'craft', description: 'صنّع منتجات من الموارد' },
+        { label: 'بيع منتجات', value: 'sell', description: 'بع منتجاتك الجاهزة بسعر السوق' },
+        { label: 'متابع الأسعار', value: 'prices', description: 'أسعار المنتجات والموارد الحالية' },
+        { label: 'إعادة الاختيار', value: 'reset', description: 'ارجع القائمة لوضعها الأول' },
+      ),
+  );
+}
+
+function panelEmbed(hasBanner) {
+  const e = ccard([
+    '# __Drift Time Companies__',
+    '## __نظام شركات دريفت__',
+    LINE,
+    'أنشئ شركتك وابنِ مشروعك. الإنشاء **للمستثمرين فقط**.',
+    '',
+    '> ◆ **إنشاء شركة**: شركة أسهم (تنضاف لسوق الأسهم) أو شركة عقارات أو نفط أو اتصالات',
+    '> ◆ **شراء موارد**: اشترِ مواد التصنيع بأسعار تتحرك بين 100 و200',
+    '> ◆ **تصنيع**: حوّل الموارد إلى منتجات (في العقارات: شقة وبيت وفيلا وقصر)',
+    '> ◆ **بيع منتجات**: بع بسعر السوق وقت البيع',
+    '> ◆ **متابع الأسعار**: أسعار المنتجات والموارد (العقارات ترتفع أكثر مما تنزل)',
+    '> ◆ **شركاتي**: مخزونك وأرباحك',
+    LINE,
+    `__كل ربح عليه ضريبة ${TAX_RATE * 100}% للدولة. تقدر تنشئ أكثر من شركة أسهم__`,
+  ].join('\n'));
+  if (hasBanner) e.setImage('attachment://banner.png');
+  return e;
+}
+
+function qtyModal(customId, title, label, ph) {
+  return new ModalBuilder().setCustomId(customId.slice(0, 100)).setTitle(title).addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel(label).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(12).setPlaceholder(ph)),
+  );
+}
+
+function textModal(id, title, fields) {
+  return new ModalBuilder().setCustomId(id).setTitle(title).addComponents(...fields.map(f => {
+    const t = new TextInputBuilder().setCustomId(f.id).setLabel(f.label).setStyle(TextInputStyle.Short).setRequired(f.required !== false).setMaxLength(f.max || 60);
+    if (f.placeholder) t.setPlaceholder(f.placeholder);
+    return new ActionRowBuilder().addComponents(t);
+  }));
+}
+
+function pricesEmbed(db) {
+  const C = cdb(db);
+  const fields = Object.entries(INDUSTRIES).map(([sid, ind]) => ({
+    name: `قطاع ${ind.name}`,
+    value: [
+      ...ind.products.map(p => {
+        const m = C.prod[`${sid}.${p.id}`];
+        return `> **${p.name}**: ${fmt(m.price)} | عن الأساس ${pctText(m.price - m.base, m.base)} | آخر 30 دقيقة ${pctText(m.price - m.history[0], m.history[0])}`;
+      }),
+      `**الموارد:** ${ind.resources.map(r => `${r.name} ${fmt(C.res[`${sid}.${r.id}`].price)}`).join(' | ')}`,
+    ].join('\n'),
+  }));
+  return ccard(['# __Market Tracker__', '## __متابع الأسعار__', LINE, 'أسعار البيع الحالية للمنتجات وأسعار الموارد. تتحدث كل 30 ثانية.', LINE].join('\n'), fields);
+}
+
+function mineEmbed(db, g, u, idr) {
+  const C = cdb(db);
+  const fields = [];
+  for (const c of myCompanies(C, g, u)) {
+    const ind = indOf(c);
+    const res = ind.resources.map(r => `${r.name}: ${fmt(c.inv.res[r.id]?.qty || 0)}`).join(' | ');
+    const prod = ind.products.map(p => `${p.name}: ${fmt(c.inv.prod[p.id]?.qty || 0)}`).join(' | ');
+    fields.push({
+      name: `${c.name} | ${ind.name}`,
+      value: [`**الموارد:** ${res}`, `**المنتجات:** ${prod}`, `صنعت: **${fmt(c.made)}** | بعت: **${fmt(c.sold)}**`, `الإيرادات: **${money(c.revenue)}** | الربح: **${signed(Math.round(c.profit))}**`].join('\n'),
+    });
+  }
+  const stock = (db.trade?.companies || []).filter(c => c.owner === u && c.guildId === g);
+  if (stock.length) {
+    fields.push({
+      name: 'شركات الأسهم',
+      value: stock.map(c => `> ${c.sym} | ${c.ar} | السعر ${fmt(db.trade.market[c.sym]?.price || 0)} | إيراداتك ${money((c.revenue || 0) + (c.riseIncome || 0))}`).join('\n'),
+    });
+  }
+  return ccard(['# __My Companies__', '## __شركاتي__', LINE, fields.length ? `عزيزي **${idr.name}**، هذي شركاتك.` : 'ما عندك شركات بعد. اختر **إنشاء شركة**.', LINE].join('\n'), fields);
+}
+
+/* ===================== التفاعلات ===================== */
+async function handleCommand(i) {
+  if (i.commandName !== 'شركات') return false;
+  const ch = i.options.getChannel('الروم') || i.channel;
+  const bn = banner('banner-companies.png');
+  try {
+    await ch.send({ embeds: [panelEmbed(!!bn)], components: [menuRow()], files: bn ? [new AttachmentBuilder(bn, { name: 'banner.png' })] : [] });
+  } catch (e) {
+    console.error('فشل إرسال بنل الشركات:', e.message);
+    await i.reply({ content: 'ما قدرت أرسل في هذا الروم (تأكد من صلاحيات البوت).', flags: EPH });
+    return true;
+  }
+  await i.reply({ content: `تم إرسال بنل نظام الشركات في ${ch}`, flags: EPH });
+  return true;
+}
+
+async function handleMenu(i) {
+  const choice = i.values[0];
+  const g = i.guild.id, u = i.user.id;
+  const resetMenu = () => i.message.edit({ components: [menuRow()] }).catch(() => {});
+  const err = async text => { resetMenu(); return i.reply({ embeds: [errEmbed(text)], flags: EPH }); };
+
+  if (choice === 'reset') { await i.reply({ content: 'تم إعادة الاختيار.', flags: EPH }); return resetMenu(); }
+  if (choice === 'prices') { resetMenu(); const db = load(); save(db); return i.reply({ embeds: [pricesEmbed(db)], flags: EPH }); }
+
+  const db = load();
+  const lg = liteGate(db, g, u);
+  if (lg.error) return err(lg.error);
+  const C = cdb(db);
+
+  if (choice === 'mine') { resetMenu(); save(db); return i.reply({ embeds: [mineEmbed(db, g, u, lg.idr)], flags: EPH }); }
+
+  const gt = gate(db, g, u);
+  if (gt.error) return err(gt.error);
+
+  if (choice === 'create') {
+    if (!isInvestor(db, g, u)) return err('إنشاء الشركات **للمستثمرين فقط**.\nصِر مستثمر من **نظام المستثمرين** أول.');
+    resetMenu();
+    return i.reply({
+      embeds: [ccard(['# __New Company__', '## __إنشاء شركة__', LINE, 'اختر نوع الشركة:', '> **شركة أسهم**: تنضاف لسوق الأسهم ويشتري منها الناس (تقدر تسوي أكثر من وحدة)', '> **عقارات / نفط / اتصالات**: شركة إنتاج، تشتري موارد وتصنّع وتبيع', LINE].join('\n'))],
+      components: [new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder().setCustomId('co_newtype').setPlaceholder('اختر نوع الشركة')
+          .addOptions({ label: 'شركة أسهم', value: 'stock', description: 'تنضاف لسوق الأسهم' },
+            ...Object.entries(INDUSTRIES).map(([sid, ind]) => ({ label: `شركة ${ind.name}`, value: sid, description: myCompanies(C, g, u).some(c => c.sector === sid) ? 'عندك شركة من هذا النوع' : 'شركة إنتاج' }))),
+      )],
+      flags: EPH,
+    });
+  }
+
+  // الشراء والتصنيع والبيع: نعرض قائمة الخيارات (مورد / منتج) لكل شركاتك
+  const mine = myCompanies(C, g, u);
+  if (!mine.length) return err('ما عندك شركة إنتاج. اختر **إنشاء شركة** وسوِّ شركة عقارات أو نفط أو اتصالات.');
+  resetMenu();
+  const options = [];
+  let desc = '';
+  if (choice === 'buy') {
+    for (const c of mine) for (const r of indOf(c).resources) options.push({ label: `${r.name} | ${c.name}`.slice(0, 100), value: `${c.id}:${r.id}`, description: `السعر الحالي: ${fmt(C.res[`${c.sector}.${r.id}`].price)} (يتحرك بين ${RES_MIN} و${RES_MAX})` });
+    desc = 'اختر المورد اللي تبي تشتريه، وبعدها تكتب الكمية.';
+  } else if (choice === 'craft') {
+    for (const c of mine) for (const p of indOf(c).products) options.push({ label: `${p.name} | ${c.name}`.slice(0, 100), value: `${c.id}:${p.id}`, description: `يحتاج ${fmt(p.need)} من كل مورد` });
+    desc = 'اختر المنتج اللي تبي تصنعه، وبعدها تكتب الكمية.';
+  } else {
+    for (const c of mine) for (const p of indOf(c).products) {
+      const slot = c.inv.prod[p.id];
+      if (slot?.qty > 0) options.push({ label: `${p.name} | ${c.name}`.slice(0, 100), value: `${c.id}:${p.id}`, description: `المتوفر ${fmt(slot.qty)} | السعر ${fmt(C.prod[`${c.sector}.${p.id}`].price)}` });
+    }
+    if (!options.length) return i.reply({ embeds: [errEmbed('ما عندك منتجات جاهزة للبيع. صنّع أول.')], flags: EPH });
+    desc = 'اختر المنتج اللي تبي تبيعه، وبعدها تكتب الكمية (أو `الكل`).';
+  }
+  save(db);
+  const action = choice;
+  return i.reply({
+    embeds: [ccard([`# __${action === 'buy' ? 'Buy Resources' : action === 'craft' ? 'Craft' : 'Sell Products'}__`, `## __${action === 'buy' ? 'شراء موارد' : action === 'craft' ? 'تصنيع' : 'بيع منتجات'}__`, LINE, desc, LINE].join('\n'))],
+    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`co_pick:${action}`).setPlaceholder('اختر').addOptions(options.slice(0, 25)))],
+    flags: EPH,
+  });
+}
+
+async function handlePick(i) { // اختيار المورد/المنتج -> مودل الكمية
+  const action = i.customId.split(':')[1];
+  const [cid, key] = i.values[0].split(':');
+  const titles = { buy: ['شراء موارد', 'الكمية', 'مثال: 500'], craft: ['تصنيع', 'عدد المنتجات', 'مثال: 1'], sell: ['بيع منتجات', 'الكمية (أو اكتب: الكل)', 'مثال: 1'] };
+  const [title, label, ph] = titles[action];
+  return i.showModal(qtyModal(`co_q:${action}:${cid}:${key}`, title, label, ph));
+}
+
+async function handleNewType(i) {
+  const v = i.values[0];
+  if (v === 'stock') {
+    return i.showModal(textModal('co_stock', 'شركة أسهم جديدة', [
+      { id: 'name', label: 'اسم الشركة', max: 40 },
+      { id: 'price', label: `سعر بداية السهم (${fmt(trading.api.MIN_PRICE)} - ${fmt(trading.api.MAX_PRICE)})`, max: 10, placeholder: 'مثال: 100' },
+      { id: 'sym', label: 'رمز الشركة بالإنجليزي (اختياري)', max: 5, required: false, placeholder: 'مثال: DTX' },
+    ]));
+  }
+  return i.showModal(textModal(`co_name:${v}`, `شركة ${INDUSTRIES[v].name}`, [{ id: 'name', label: 'اسم الشركة', max: 40 }]));
+}
+
+async function handleModal(i) {
+  await i.deferReply({ flags: EPH });
+  const g = i.guild.id, u = i.user.id;
+  const id = i.customId;
+
+  if (id === 'co_stock') {
+    let sym = ''; try { sym = i.fields.getTextInputValue('sym'); } catch { /* فاضي */ }
+    const price = Number(normDigits(i.fields.getTextInputValue('price')).replace(/[,،٬\s]/g, ''));
+    const r = opStock(g, u, { name: i.fields.getTextInputValue('name'), sym, price });
+    if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
+    trading.api.refreshBoards().catch(e => console.error('تحديث اللوحة:', e.message));
+    await i.editReply({ embeds: [ccard(['# __Company Listed__', '## __تمت إضافة شركة الأسهم__', LINE, `تمت إضافة **${r.co.ar}** (${r.co.sym}) لسوق الأسهم بسعر **${money(r.price)}**.`, 'كل ما أحد اشترى من أسهمها ينزل لك **75%** من قيمة شرائه (مع ضريبة الدولة على الإيراد).', LINE].join('\n'))] });
+    return blog(i.guild, 'شركات | شركة أسهم جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.sym} | ${r.co.ar}`, inline: true }, { name: 'السعر', value: money(r.price), inline: true }]);
+  }
+
+  if (id.startsWith('co_name:')) {
+    const r = opCreate(g, u, id.split(':')[1], i.fields.getTextInputValue('name'));
+    if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
+    await i.editReply({ embeds: [ccard([`# __Company Created__`, `## __تم إنشاء شركتك__`, LINE, `تم إنشاء شركة **${r.co.name}** في قطاع **${r.ind.name}**.`,
+      'ابدأ بـ **شراء موارد**، وبعدها **تصنيع** ثم **بيع منتجات**.', LINE].join('\n'))] });
+    return blog(i.guild, 'شركات | شركة جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name} | ${r.ind.name}`, inline: true }]);
+  }
+
+  // co_q:action:cid:key
+  const [, action, cid, key] = id.split(':');
+  const qty = i.fields.getTextInputValue('qty');
+  if (action === 'buy') {
+    const r = opBuyRes(g, u, cid, key, qty);
+    if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
+    return i.editReply({ embeds: [ccard(['# __Purchase Confirmation__', '## __تم شراء الموارد__', LINE, `اشتريت **${fmt(r.qty)}** من **${r.r.name}** لشركة **${r.co.name}**.`, LINE].join('\n'), [
+      { name: 'سعر الوحدة', value: money(r.price), inline: true }, { name: 'الإجمالي', value: money(r.total), inline: true }, { name: `مخزونك من ${r.r.name}`, value: fmt(r.held), inline: true },
+      { name: 'رصيدك البنكي', value: money(r.balance), inline: true }, { name: 'رقم العملية', value: `\`${r.ref}\``, inline: true }])] });
+  }
+  if (action === 'craft') {
+    const r = opCraft(g, u, cid, key, qty);
+    if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
+    return i.editReply({ embeds: [ccard(['# __Crafting Done__', '## __تم التصنيع__', LINE, `صنّعت **${fmt(r.qty)} ${r.p.name}** في شركة **${r.co.name}**.`, LINE].join('\n'), [
+      { name: 'تكلفة التصنيع', value: money(r.cost), inline: true }, { name: `مخزونك من ${r.p.name}`, value: fmt(r.stock), inline: true }])] });
+  }
+  const r = opSell(g, u, cid, key, qty);
+  if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
+  const fields = [
+    { name: 'سعر الوحدة', value: money(r.price), inline: true }, { name: 'الإجمالي', value: money(r.total), inline: true }, { name: 'الربح/الخسارة', value: `${signed(r.pl)} ريال دريفت تايمي`, inline: true },
+    { name: 'رصيدك البنكي', value: money(r.balance), inline: true }, { name: 'رقم العملية', value: `\`${r.ref}\``, inline: true },
+  ];
+  if (r.tax > 0) fields.push({ name: `ضريبة الدولة المستحقة (${TAX_RATE * 100}% من الربح)`, value: `${money(r.tax)}\nادفعها خلال 24 ساعة من **نظام المستثمرين** وإلا تتوقف خدماتك.` });
+  await i.editReply({ embeds: [ccard(['# __Sale Confirmation__', '## __تم البيع__', LINE, `بعت **${fmt(r.qty)} ${r.p.name}** من شركة **${r.co.name}** بسعر السوق.`, LINE].join('\n'), fields)] });
+  return blog(i.guild, 'شركات | بيع منتجات', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name}`, inline: true }, { name: 'المنتج', value: `${fmt(r.qty)} ${r.p.name}`, inline: true }, { name: 'الإجمالي', value: money(r.total), inline: true }]);
+}
+
+async function handle(i) {
+  if (i.isChatInputCommand()) return handleCommand(i);
+  if (i.isStringSelectMenu() && i.customId === 'co_menu') { await handleMenu(i); return true; }
+  if (i.isStringSelectMenu() && i.customId === 'co_newtype') { await handleNewType(i); return true; }
+  if (i.isStringSelectMenu() && i.customId.startsWith('co_pick:')) { await handlePick(i); return true; }
+  if (i.isModalSubmit() && (i.customId === 'co_stock' || i.customId.startsWith('co_name:') || i.customId.startsWith('co_q:'))) { await handleModal(i); return true; }
+  return false;
+}
+
+function start() {
+  const db = load(); cdb(db); save(db);
+  setInterval(() => { try { tick(); } catch (e) { console.error('حركة أسعار الشركات:', e); } }, TICK_MS);
+  console.log('نظام الشركات شغال (أسعار تتحدث كل 30 ثانية)');
+}
+
+module.exports = {
+  commands, handle, start, closeSync,
+  _t: { cdb, tick, opCreate, opBuyRes, opCraft, opSell, opStock, parseQty, INDUSTRIES, pricesEmbed, mineEmbed },
+};
