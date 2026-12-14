@@ -25,9 +25,10 @@ const BRAND = 'Drift Time Exchange';
 const FOOTER = { text: 'DRF SYSTEM | Drift Time Exchange' };
 const EPH = MessageFlags.Ephemeral;
 
-const FOUNDER_SHARE = 0.75;  // نصيب مؤسس الشركة من قيمة كل شراء لأسهم شركته
+const FOUNDER_SHARE = 0;      // لا تُنشأ أموال جديدة عند شراء أسهم شركة يملكها اللاعب
+const LEGACY_FOUNDER_SHARE = 0.75; // لتفسير سجلات الاسترداد القديمة فقط
 // شركات ترتفع أكثر من المعتاد (احتمال صعود أعلى + حركة صعود أقوى + نزول أخف)
-const BOOSTED = { DTN: { pUp: 0, up: 1.0, down: 0.95, news: 0.02, drift: 0.002 } }; // غيّر drift لتقوية/تخفيف ارتفاع DTN
+const BOOSTED = {}; // لا توجد شركات بارتفاع نقدي أو اتجاه صعود مضمون
 const COMPANY_TAX = 250000;            // ضريبة الدولة على الشركة الكبيرة (تنضاف لضرائب صاحبها)
 const COMPANY_TAX_PRICE = 100000;      // الشركة اللي سعر سهمها وصل هذا الرقم أو أكثر
 const COMPANY_TAX_EARNINGS = 100000;   // أو اللي إيراداتها (شراء الناس + قسمة الارتفاع) وصلت هذا الرقم أو أكثر
@@ -38,10 +39,10 @@ const MIN_PRICE = 10;         // أقل سعر للسهم
 const MAX_PRICE = 100000;     // أعلى سعر للسهم
 const TICK_MS = 30 * 1000;    // كل كم ثانية يتغير سهم
 const HISTORY = 60;           // عدد نقاط الرسم البياني المحفوظة
-const MAX_QTY = 1000000;      // أقصى كمية للأمر الواحد
+const MAX_QTY = 1000;         // أقصى كمية للأمر الواحد لتقليل التداول السريع
 const TRADE_LOG = 1000;       // عدد العمليات المحفوظة لكل محفظة (يستخدمها استرداد الأموال)
-const RISE_BIAS = 0.03;       // ميل بسيط للارتفاع (تقل تدريجياً كل ما غلا السهم) - متوازن وواقعي
-const RISE_BOOST = 0.05;      // تكبير بسيط لحركة الارتفاع (تقل تدريجياً كل ما غلا السهم)
+const RISE_BIAS = 0;          // لا يوجد ميل صعود مضمون للسوق
+const RISE_BOOST = 0;         // لا يوجد تضخيم تلقائي لحركات الصعود
 const MAX_ALERTS = 4;         // أقصى عدد شركات لإشعارات الشخص الواحد (= كل الشركات)
 
 const COMPANIES = [
@@ -211,20 +212,7 @@ function tick() {
   if (m.history.length > HISTORY) m.history.splice(0, m.history.length - HISTORY);
   m.updatedAt = new Date().toISOString();
 
-  // قسمة الارتفاع: كل ما يرتفع سهم شركة مستثمر، قيمة الارتفاع (لكل سهم) تنزل في حساب صاحب الشركة
-  let owner = null;
-  const reg = t.companies.find(c => c.sym === co.sym);
-  if (reg?.owner && np > before) {
-    const rise = np - before;
-    const oacct = bank.api.bankDb(db).accounts[k(reg.guildId, reg.owner)];
-    if (oacct && oacct.balance + rise <= MAX_BALANCE) {
-      oacct.balance += rise;
-      pushTx(oacct, { type: 'company_rise', amount: rise, ref: genRef(), note: `ارتفاع ${co.sym}: +${fmt(rise)} للسهم` });
-      const tax = bank.api.addTax(oacct, rise); // ربح فعليه ضريبة الدولة (25%)
-      reg.riseIncome = (reg.riseIncome || 0) + rise;
-      owner = { userId: reg.owner, pay: rise, tax, balance: oacct.balance };
-    }
-  }
+  // ارتفاع سعر السهم يرفع قيمة المحفظة فقط؛ لا يُحوّل إلى أموال نقدية للمؤسس.
   save(db);
   return { co, before, price: np, open: m.open, high: m.high, low: m.low, news: newsText, owner };
 }
@@ -274,20 +262,8 @@ function opBuy(g, u, input, qtyText) {
   pushTx(gt.acct, { type: 'trade_buy', amount: total, ref, note: `${fmt(qty)} × ${f.co.sym} @ ${fmt(price)}` });
   const h = (pf.holdings[f.co.sym] ||= { shares: 0, cost: 0 });
   h.shares += qty; h.cost += total;
-  // شركات المستثمرين: 75% من قيمة الشراء تنزل في حساب مؤسس الشركة
-  let founder = null;
-  const reg = t.companies.find(c => c.sym === f.co.sym);
-  if (reg && reg.owner !== u) {
-    const oacct = gt.b.accounts[k(reg.guildId, reg.owner)];
-    const pay = Math.floor(total * FOUNDER_SHARE);
-    if (oacct && pay > 0 && oacct.balance + pay <= MAX_BALANCE) {
-      oacct.balance += pay;
-      pushTx(oacct, { type: 'company_income', amount: pay, ref, note: `${fmt(qty)} × ${reg.sym} @ ${fmt(price)}` });
-      const tax = bank.api.addTax(oacct, pay); // الإيراد ربح فعليه ضريبة الدولة
-      reg.revenue = (reg.revenue || 0) + pay;
-      founder = { userId: reg.owner, pay, tax, balance: oacct.balance };
-    }
-  }
+  // قيمة الشراء لا تُدفع للمؤسس؛ تبقى خارج أرصدة اللاعبين لمنع تدوير الشراء والبيع لتوليد المال.
+  const founder = null;
   pf.log.unshift({ type: 'buy', sym: f.co.sym, qty, price, total, paid: founder ? founder.pay : 0, to: founder ? founder.userId : null, at: new Date().toISOString() });
   pf.log.length = Math.min(pf.log.length, TRADE_LOG);
   save(db);
@@ -311,7 +287,9 @@ function opSell(g, u, input, qtyText) {
   if (qty > h.shares) return { error: `عندك **${fmt(h.shares)}** سهم فقط في **${f.co.ar}**.` };
 
   const m = t.market[f.co.sym];
-  const price = m.price, total = price * qty;
+  const price = m.price, gross = price * qty;
+  const fee = Math.ceil(gross * 0.20); // رسوم تداول 20% تمنع تدوير الشراء والبيع السريع
+  const total = gross - fee;
   if (gt.acct.balance + total > MAX_BALANCE) return { error: 'ما نقدر نكمل البيع على هذا الحساب.' };
   const costPart = h.cost * (qty / h.shares);
   const pl = Math.round(total - costPart);
@@ -319,10 +297,10 @@ function opSell(g, u, input, qtyText) {
   if (h.shares <= 0) delete pf.holdings[f.co.sym];
   pf.realized = (pf.realized || 0) + pl;
   gt.acct.balance += total;
-  const tax = pl > 0 ? bank.api.addTax(gt.acct, pl) : 0; // ضريبة الدولة 25% من الربح
+  const tax = pl > 0 ? bank.api.addTax(gt.acct, pl) : 0; // ضريبة الدولة 25% من الربح بعد رسوم التداول
   const ref = genRef();
-  pushTx(gt.acct, { type: 'trade_sell', amount: total, ref, note: `${fmt(qty)} × ${f.co.sym} @ ${fmt(price)}` });
-  pf.log.unshift({ type: 'sell', sym: f.co.sym, qty, price, total, pl, at: new Date().toISOString() });
+  pushTx(gt.acct, { type: 'trade_sell', amount: total, ref, note: `${fmt(qty)} × ${f.co.sym} @ ${fmt(price)} | رسوم 20%: ${fmt(fee)}` });
+  pf.log.unshift({ type: 'sell', sym: f.co.sym, qty, price, gross, fee, total, pl, at: new Date().toISOString() });
   pf.log.length = Math.min(pf.log.length, TRADE_LOG);
   save(db);
   return { co: f.co, qty, price, total, pl, tax, balance: gt.acct.balance, ref, idr: gt.idr, left: h.shares || 0 };
@@ -699,8 +677,11 @@ function ownerPanel(t, last) {
         { label: 'ضريبة شركات الأسهم (قديم)', value: '__ctax', description: 'اختيار شركات سوق الأسهم فقط' },
         { label: 'سحب فلوس لاعب', value: '__claw', description: 'استرداد الفلوس اللي دخلت من لاعب لغيره' },
         { label: 'كشف أرصدة جميع الحسابات', value: '__balances', description: 'عرض البنك والكاش والإجمالي لكل صاحب حساب بنكي' },
+        { label: 'كشف حركة أموال شخصية', value: '__audit', description: 'كل العمليات المالية المسجلة: دخلت، خرجت، مشتريات، أسهم وتحويلات' },
         { label: 'حذف شركة إنتاج', value: '__delco', description: 'حذف الشركة ومخزون مواردها وطلبات النقل المرتبطة بها' },
-        ...cos.slice(0, 18).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
+        { label: 'تصفير شامل للاعب', value: '__fullreset', description: 'حذف أموال اللاعب وهويته وعقاراته وشركاته وكل ممتلكاته' },
+        { label: 'حذف شركة أسهم', value: '__delstock', description: 'حذف شركة من سوق الأسهم وإزالة أسهمها من المحافظ' },
+        ...cos.slice(0, 16).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
   return { embeds: [e], components: [row] };
 }
 
@@ -714,6 +695,24 @@ async function handleOwnerMessage(message) {
 
 async function handleOwnerPick(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  if (i.values[0] === '__audit') {
+    return i.showModal(new ModalBuilder().setCustomId('own_audit').setTitle('كشف حركة أموال شخصية').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('uid').setLabel('ايدي ديسكورد للشخصية').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('gid').setLabel('ايدي السيرفر').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
+    ));
+  }
+  if (i.values[0] === '__fullreset') {
+    return i.showModal(new ModalBuilder().setCustomId('own_fullreset').setTitle('تصفير شامل للاعب').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('uid').setLabel('ايدي ديسكورد للاعب').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('gid').setLabel('ايدي السيرفر').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(25)),
+    ));
+  }
+  if (i.values[0] === '__delstock') {
+    const db = load(), list = (db.trade?.companies || []);
+    if (!list.length) return i.reply({ content: 'ما فيه شركات أسهم مملوكة للاعبين للحذف.', ephemeral: true });
+    const opts = list.slice(0, 25).map(c => ({ label: `${c.ar || c.en || c.sym} (${c.sym})`.slice(0, 100), value: c.sym, description: `المالك: ${c.owner || 'غير معروف'}`.slice(0, 100) }));
+    return i.reply({ embeds: [tcard(['# __Delete Stock Company__', '## __حذف شركة أسهم__', LINE, 'اختر شركة الأسهم. سيتم حذف سجل الشركة وسعرها وإزالة رمزها من جميع محافظ المستثمرين؛ لا يتم رد قيمة الأسهم.', '**الحذف نهائي.**'].join('\n'))], components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('own_delstockpick').setPlaceholder('اختر شركة الأسهم').addOptions(opts))], ephemeral: true });
+  }
   if (i.values[0] === '__dm') {
     return i.showModal(new ModalBuilder().setCustomId('own_dm').setTitle('إرسال رسالة').addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('user').setLabel('الشخص (ايدي ديسكورد أو اسم هويته)')
@@ -1002,6 +1001,160 @@ async function handleOwnerTaxConfirm(i) {
   }
 }
 
+async function handleOwnerMoneyAudit(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
+  const userId = i.fields.getTextInputValue('uid').trim();
+  const guildId = i.fields.getTextInputValue('gid').trim();
+  if (!/^\d{15,25}$/.test(userId) || !/^\d{15,25}$/.test(guildId)) {
+    return i.reply({ content: 'تأكد من آيدي اللاعب وآيدي السيرفر؛ لازم تكون أرقام ديسكورد صحيحة.', ephemeral: true });
+  }
+  await i.deferReply({ ephemeral: true });
+  const db = load(), key = `${guildId}:${userId}`;
+  const acct = db.bank?.accounts?.[key];
+  const idr = db.ids?.[key];
+  const pf = db.trade?.portfolios?.[key];
+  if (!acct && !pf && !idr) return i.editReply('ما لقيت بيانات مالية أو شخصية لهذا اللاعب في السيرفر المحدد.');
+
+  const txLabels = { transfer_out:'تحويل صادر', transfer_in:'تحويل وارد', deposit:'إيداع من الكاش للبنك', withdraw:'سحب من البنك للكاش', loan_in:'إيداع قرض', admin_add:'إضافة من الإدارة', admin_remove:'خصم من الإدارة', zero:'تصفير الحساب', gift:'هدية من الدولة', distribute:'توزيع مالي من الدولة', loan_pay:'تسديد قرض', tax_pay:'دفع ضريبة', state_fee:'رسوم الدولة', invest_out:'استثمار', invest_in:'عائد استثمار', company_income:'دخل مؤسس شركة أسهم', company_rise:'قسمة ارتفاع سهم', co_res:'شراء موارد شركة', co_sale:'بيع منتجات شركة' };
+  const tx = (acct?.tx || []).filter(x => !['trade_buy','trade_sell'].includes(x.type)).map(x => ({
+    at: x.at || '', type: txLabels[x.type] || x.type || 'عملية مالية',
+    amount: Number(x.amount) || 0, sign: ['transfer_out','admin_remove','zero','loan_pay','tax_pay','state_fee','invest_out','co_res'].includes(x.type) ? '-' : ['deposit','withdraw'].includes(x.type) ? '↔' : '+',
+    note: [x.note, x.peer?.name ? `الطرف: ${x.peer.name}` : '', x.peer?.iban ? `آيبان: ${x.peer.iban}` : '', x.ref ? `مرجع: ${x.ref}` : ''].filter(Boolean).join(' | '),
+    bal: x.bal,
+  }));
+  const trades = (pf?.log || []).map(x => ({
+    at: x.at || '', type: x.type === 'buy' ? 'شراء أسهم' : x.type === 'sell' ? 'بيع أسهم' : 'عملية تداول',
+    amount: Number(x.total) || 0, sign: x.type === 'buy' ? '-' : '+',
+    note: `${x.sym || ''} | الكمية: ${fmt(x.qty || 0)} | سعر السهم: ${fmt(x.price || 0)}${x.pl != null ? ` | الربح/الخسارة: ${fmt(x.pl)}` : ''}`,
+  }));
+  const events = [...tx, ...trades].sort((a,b) => new Date(b.at || 0) - new Date(a.at || 0));
+  const totalIn = tx.filter(x => x.sign === '+').reduce((n,x) => n + x.amount, 0) + trades.filter(x => x.sign === '+').reduce((n,x) => n + x.amount, 0);
+  const totalOut = tx.filter(x => x.sign === '-').reduce((n,x) => n + x.amount, 0) + trades.filter(x => x.sign === '-').reduce((n,x) => n + x.amount, 0);
+  const pages = [];
+  const chunks = events.length ? Array.from({length: Math.ceil(events.length / 12)}, (_,n) => events.slice(n*12, n*12+12)) : [[]];
+  for (let n=0; n<chunks.length; n++) {
+    const lines = chunks[n].map((x,idx) => {
+      const date = x.at && !Number.isNaN(new Date(x.at).getTime()) ? `<t:${Math.floor(new Date(x.at).getTime()/1000)}:f>` : 'تاريخ غير محفوظ';
+      const note = x.note ? `\n└ ${x.note}` : '';
+      const bal = x.bal != null ? ` | الرصيد بعد العملية: ${fmt(x.bal)}` : '';
+      return `**${n*12+idx+1}. ${x.type}** — ${x.sign === '↔' ? '↔ ' : x.sign}${money(x.amount)}\n${date}${bal}${note}`;
+    });
+    pages.push(tcard([
+      '# __Personal Money Audit__', '## __كشف حركة أموال الشخصية__', LINE,
+      `**الشخصية:** ${idr?.name || acct?.name || 'بدون اسم'} | <@${userId}>`,
+      `**السيرفر:** ${guildId}`,
+      `**البنك الحالي:** ${money(acct?.balance || 0)} | **الكاش الحالي:** ${money(acct?.cash || 0)}`,
+      `**إجمالي الداخل المسجل:** ${money(totalIn)} | **إجمالي الخارج المسجل:** ${money(totalOut)}`,
+      `**عدد العمليات المعروضة:** ${fmt(events.length)} | **الصفحة:** ${n+1}/${chunks.length}`,
+      LINE,
+      lines.length ? lines.join('\n\n') : 'لا توجد عمليات مالية محفوظة لهذه الشخصية.',
+      LINE,
+      '**ملاحظة مهمة:** هذا الكشف يعرض السجلات الموجودة حاليًا فقط. سجل البنك يحتفظ بآخر 1000 عملية، وسجل تداول الأسهم يحتفظ بآخر 1000 عملية؛ لذلك لا يمكن استرجاع عمليات قديمة تم حذفها تلقائيًا أو عمليات لم تكن تُسجّل وقت حدوثها.'
+    ].join('\n')));
+  }
+  await i.editReply({ content: 'جهزت كشف الحركة المالية وأرسلته لك بالخاص.' });
+  try {
+    for (let n=0; n<pages.length; n+=10) await i.user.send({ embeds: pages.slice(n,n+10) });
+  } catch {
+    return i.followUp({ content: 'تعذر إرسال الكشف بالخاص. فعّل استقبال الرسائل الخاصة من أعضاء السيرفر ثم أعد المحاولة.', ephemeral: true });
+  }
+}
+
+async function handleOwnerFullResetModal(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
+  const userId = normDigits(i.fields.getTextInputValue('uid').trim());
+  const guildId = normDigits(i.fields.getTextInputValue('gid').trim());
+  if (!/^\d{17,20}$/.test(userId) || !/^\d{17,20}$/.test(guildId)) return i.reply({ content: 'تأكد من ايدي اللاعب وايدي السيرفر؛ يجب أن يكون كل منهما 17 إلى 20 رقمًا.', ephemeral: true });
+  const db = load(), key = k(guildId, userId);
+  const acct = db.bank?.accounts?.[key];
+  const idr = db.ids?.[key];
+  const name = idr?.name || acct?.name || 'لا توجد هوية مسجلة';
+  const cos = Object.values(db.cos?.companies || {}).filter(c => c.guildId === guildId && c.owner === userId);
+  const assets = Object.values(db.cos?.assets || {}).filter(a => a.guildId === guildId && a.owner === userId);
+  const stocks = (db.trade?.companies || []).filter(c => c.guildId === guildId && c.owner === userId);
+  const pf = db.trade?.portfolios?.[key];
+  const holdings = Object.keys(pf?.holdings || {}).length;
+  const ownedMoney = (Number(acct?.balance) || 0) + (Number(acct?.cash) || 0);
+  const token = `${guildId}:${userId}`;
+  return i.reply({ embeds: [tcard(['# __Full Player Reset__', '## __معاينة التصفير الشامل__', LINE,
+    `**اللاعب:** <@${userId}>`, `**الهوية:** ${name}`, `**السيرفر:** ${guildId}`,
+    `**البنك:** ${money(acct?.balance || 0)} | **الكاش:** ${money(acct?.cash || 0)} | **الإجمالي:** ${money(ownedMoney)}`,
+    `**شركات الإنتاج:** ${fmt(cos.length)} | **العقارات/الأصول:** ${fmt(assets.length)}`,
+    `**شركات الأسهم المملوكة:** ${fmt(stocks.length)} | **رموز في محفظته:** ${fmt(holdings)}`,
+    '**سيُحذف كذلك:** الهوية والشخصية، القروض، الضرائب، محفظة الأسهم والتنبيهات، صفة المستثمر وطلباته، وسجلات التفعيل المرتبطة.',
+    LINE, '**تحذير:** العملية نهائية وتمسح بيانات هذا اللاعب في هذا السيرفر فقط. اضغط تأكيد التصفير للمتابعة.**'].join('\n'))], components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`own_fullresetok:${token}`).setLabel('تأكيد التصفير الشامل').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId('own_fullresetno').setLabel('إلغاء').setStyle(ButtonStyle.Secondary))], ephemeral: true });
+}
+
+async function handleOwnerFullResetButton(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
+  if (i.customId === 'own_fullresetno') return i.update({ content: 'تم إلغاء التصفير.', embeds: [], components: [] });
+  const raw = i.customId.slice('own_fullresetok:'.length), split = raw.split(':');
+  if (split.length !== 2) return i.update({ content: 'تعذر تحديد اللاعب. أعد العملية.', embeds: [], components: [] });
+  const [guildId, userId] = split, key = k(guildId, userId), db = load();
+  const before = db.bank?.accounts?.[key];
+  const moneyTotal = (Number(before?.balance) || 0) + (Number(before?.cash) || 0);
+  // أموال، حساب بنكي، قروض، هوية وشخصية.
+  if (db.bank?.accounts) delete db.bank.accounts[key];
+  for (const [id, loan] of Object.entries(db.bank?.loans || {})) if (loan.guildId === guildId && loan.userId === userId) delete db.bank.loans[id];
+  for (const map of ['ids', 'chars', 'idSettings']) if (db[map]) delete db[map][key];
+  if (db.act?.recs) delete db.act.recs[key];
+  // شركات الإنتاج وأصول العقارات والسيارات والتحويلات المرتبطة باللاعب.
+  const C = db.cos || {};
+  const removedProduction = new Set(Object.entries(C.companies || {}).filter(([, c]) => c.guildId === guildId && c.owner === userId).map(([id]) => id));
+  for (const id of removedProduction) delete C.companies[id];
+  for (const [id, a] of Object.entries(C.assets || {})) if (a.guildId === guildId && a.owner === userId) delete C.assets[id];
+  for (const [id, tr] of Object.entries(C.transfers || {})) if (tr.guildId === guildId && (tr.owner === userId || tr.seller === userId || tr.buyer === userId || removedProduction.has(tr.companyId))) delete C.transfers[id];
+  // شركات الأسهم ومحفظة المستثمر وتنبيهاته وإزالة أسهم شركاته من محافظ الآخرين.
+  const T = db.trade || {};
+  const removedSymbols = new Set((T.companies || []).filter(c => c.guildId === guildId && c.owner === userId).map(c => c.sym));
+  T.companies = (T.companies || []).filter(c => !(c.guildId === guildId && c.owner === userId));
+  for (const sym of removedSymbols) {
+    delete T.market?.[sym];
+    const globalIndex = COMPANIES.findIndex(c => c.sym === sym && c.owner === userId && c.guildId === guildId);
+    if (globalIndex >= 0) COMPANIES.splice(globalIndex, 1);
+  }
+  for (const [pk, portfolio] of Object.entries(T.portfolios || {})) {
+    if (pk === key) { delete T.portfolios[pk]; continue; }
+    for (const sym of removedSymbols) if (portfolio?.holdings) delete portfolio.holdings[sym];
+  }
+  if (T.alerts) delete T.alerts[key];
+  // صفة المستثمر وطلباته.
+  if (db.invest?.investors) delete db.invest.investors[key];
+  for (const item of Object.values(db.invest?.items || {})) if (item.guildId === guildId && item.userId === userId && item.status === 'active') item.status = 'void';
+  save(db);
+  return i.update({ content: `تم التصفير الشامل للاعب <@${userId}>. حُذف رصيد قدره **${money(moneyTotal)}**، و${fmt(removedProduction.size)} شركة إنتاج، و${fmt(removedSymbols.size)} شركة أسهم، وكل السجلات والممتلكات المرتبطة به في السيرفر المحدد.`, embeds: [], components: [] });
+}
+
+async function handleOwnerDeleteStockPick(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
+  const sym = i.values[0], db = load(), co = (db.trade?.companies || []).find(c => c.sym === sym);
+  if (!co) return i.update({ content: 'شركة الأسهم غير موجودة أو سبق حذفها.', embeds: [], components: [] });
+  const holders = Object.values(db.trade?.portfolios || {}).filter(p => Number(p?.holdings?.[sym]?.shares) > 0).length;
+  return i.update({ embeds: [tcard(['# __Confirm Stock Company Deletion__', '## __تأكيد حذف شركة الأسهم__', LINE,
+    `**الشركة:** ${co.ar || co.en || sym} (${sym})`, `**المالك:** <@${co.owner}>`, `**عدد المحافظ التي تملك أسهمًا:** ${fmt(holders)}`,
+    '**سيتم حذف الشركة وسعرها وإزالة أسهمها من جميع المحافظ دون استرداد قيمتها.**', LINE, '**هل تؤكد الحذف النهائي؟**'].join('\n'))], components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`own_delstockok:${sym}`).setLabel('تأكيد حذف شركة الأسهم').setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId('own_delstockno').setLabel('إلغاء').setStyle(ButtonStyle.Secondary))], ephemeral: true });
+}
+
+async function handleOwnerDeleteStockButton(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
+  if (i.customId === 'own_delstockno') return i.update({ content: 'تم إلغاء الحذف.', embeds: [], components: [] });
+  const sym = i.customId.slice('own_delstockok:'.length), db = load(), T = db.trade || {};
+  const index = (T.companies || []).findIndex(c => c.sym === sym);
+  if (index < 0) return i.update({ content: 'شركة الأسهم غير موجودة أو سبق حذفها.', embeds: [], components: [] });
+  const [co] = T.companies.splice(index, 1);
+  delete T.market?.[sym];
+  let removed = 0;
+  for (const pf of Object.values(T.portfolios || {})) if (pf?.holdings && pf.holdings[sym]) { delete pf.holdings[sym]; removed++; }
+  const globalIndex = COMPANIES.findIndex(c => c.sym === sym && c.owner === co.owner && c.guildId === co.guildId);
+  if (globalIndex >= 0) COMPANIES.splice(globalIndex, 1);
+  save(db);
+  return i.update({ content: `تم حذف شركة الأسهم **${co.ar || sym} (${sym})** وإزالة السهم من **${fmt(removed)}** محفظة. لم يتم رد قيمة الأسهم.`, embeds: [], components: [] });
+}
+
 async function handleOwnerDeleteCompanyPick(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.', ephemeral: true });
   const id = i.values[0];
@@ -1162,7 +1315,7 @@ function clawScan(db, userId) {
       let paid = e.paid, to = e.to;
       if (paid === undefined) { // عملية قديمة: نحسبها بالقاعدة (75%) إذا الشركة لمستثمر ثاني
         const reg = t.companies.find(c => c.sym === e.sym);
-        if (reg && reg.owner !== userId) { paid = Math.floor(e.total * FOUNDER_SHARE); to = reg.owner; } else paid = 0;
+        if (reg && reg.owner !== userId) { paid = Math.floor(e.total * LEGACY_FOUNDER_SHARE); to = reg.owner; } else paid = 0;
       }
       const rem = (paid || 0) - (e.reclaimed || 0);
       const oacct = to && b.accounts[k(src.guildId, to)];
@@ -1484,8 +1637,8 @@ async function handleOrder(i) {
     { name: 'رصيدك البنكي الآن', value: money(r.balance), inline: true },
     { name: 'رقم العملية', value: `\`${r.ref}\``, inline: true },
   ];
-  if (buy && r.founder) fields.push({ name: 'نصيب مؤسس الشركة', value: `${money(r.founder.pay)} (75% من قيمة الشراء) نزلت في حساب صاحب الشركة` });
-  if (!buy) fields.splice(4, 0, { name: 'الربح/الخسارة', value: `${signed(r.pl)} ريال دريفت تايمي`, inline: true });
+  // لا يوجد توزيع نقدي تلقائي لمؤسس الشركة عند شراء الأسهم.
+  if (!buy) fields.splice(4, 0, { name: 'رسوم البيع (20%)', value: money(r.fee), inline: true }, { name: 'الربح/الخسارة بعد الرسوم', value: `${signed(r.pl)} ريال دريفت تايمي`, inline: true });
   if (!buy && r.tax > 0) fields.push({ name: 'ضريبة الدولة المستحقة (25% من الربح)', value: `${money(r.tax)}\nادفعها خلال 24 ساعة من **نظام المستثمرين** وإلا تتوقف خدماتك.` });
 
   await i.editReply({
@@ -1519,6 +1672,11 @@ async function handle(i) {
   if (i.isStringSelectMenu() && i.customId.startsWith('own_taxcompanies:')) { await handleOwnerTaxCompanies(i); return true; }
   if (i.isModalSubmit() && i.customId.startsWith('own_taxamount:')) { await handleOwnerTaxAmount(i); return true; }
   if (i.isButton() && (i.customId.startsWith('own_taxconfirm:') || i.customId.startsWith('own_taxcancel:'))) { await handleOwnerTaxConfirm(i); return true; }
+  if (i.isModalSubmit() && i.customId === 'own_audit') { await handleOwnerMoneyAudit(i); return true; }
+  if (i.isModalSubmit() && i.customId === 'own_fullreset') { await handleOwnerFullResetModal(i); return true; }
+  if (i.isButton() && (i.customId.startsWith('own_fullresetok:') || i.customId === 'own_fullresetno')) { await handleOwnerFullResetButton(i); return true; }
+  if (i.isStringSelectMenu() && i.customId === 'own_delstockpick') { await handleOwnerDeleteStockPick(i); return true; }
+  if (i.isButton() && (i.customId.startsWith('own_delstockok:') || i.customId === 'own_delstockno')) { await handleOwnerDeleteStockButton(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'own_delcopick') { await handleOwnerDeleteCompanyPick(i); return true; }
   if (i.isButton() && (i.customId.startsWith('own_delcok:') || i.customId === 'own_delcno')) { await handleOwnerDeleteCompanyButton(i); return true; }
   if (i.isModalSubmit() && i.customId.startsWith('own_set:')) { await handleOwnerSet(i); return true; }
