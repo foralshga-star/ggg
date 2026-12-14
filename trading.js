@@ -38,7 +38,7 @@ const MAX_PRICE = 100000;     // أعلى سعر للسهم
 const TICK_MS = 30 * 1000;    // كل كم ثانية يتغير سهم
 const HISTORY = 60;           // عدد نقاط الرسم البياني المحفوظة
 const MAX_QTY = 1000000;      // أقصى كمية للأمر الواحد
-const TRADE_LOG = 30;         // عدد العمليات المحفوظة لكل محفظة
+const TRADE_LOG = 1000;       // عدد العمليات المحفوظة لكل محفظة (يستخدمها استرداد الأموال)
 const RISE_BIAS = 0.03;       // ميل بسيط للارتفاع (تقل تدريجياً كل ما غلا السهم) - متوازن وواقعي
 const RISE_BOOST = 0.05;      // تكبير بسيط لحركة الارتفاع (تقل تدريجياً كل ما غلا السهم)
 const MAX_ALERTS = 4;         // أقصى عدد شركات لإشعارات الشخص الواحد (= كل الشركات)
@@ -287,7 +287,7 @@ function opBuy(g, u, input, qtyText) {
       founder = { userId: reg.owner, pay, tax, balance: oacct.balance };
     }
   }
-  pf.log.unshift({ type: 'buy', sym: f.co.sym, qty, price, total, at: new Date().toISOString() });
+  pf.log.unshift({ type: 'buy', sym: f.co.sym, qty, price, total, paid: founder ? founder.pay : 0, to: founder ? founder.userId : null, at: new Date().toISOString() });
   pf.log.length = Math.min(pf.log.length, TRADE_LOG);
   save(db);
   return { co: f.co, qty, price, total, balance: gt.acct.balance, ref, idr: gt.idr, acct: gt.acct, held: h.shares, founder };
@@ -695,7 +695,8 @@ function ownerPanel(t, last) {
       [{ label: 'إرسال رسالة', value: '__dm', description: 'رسالة مزخرفة بالخاص لأي شخص' },
         { label: 'ضرائب شركات', value: '__tax', description: `فرض ${fmt(COMPANY_TAX)} ضريبة على الشركات الكبيرة` },
         { label: 'ضريبة شركات أختارها', value: '__ctax', description: 'تختار الشركات وتحدد مبلغ الضريبة' },
-        ...cos.slice(0, 22).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
+        { label: 'سحب فلوس لاعب', value: '__claw', description: 'استرداد الفلوس اللي دخلت من لاعب لغيره' },
+        ...cos.slice(0, 21).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
   return { embeds: [e], components: [row] };
 }
 
@@ -718,6 +719,11 @@ async function handleOwnerPick(i) {
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('body').setLabel('نص الرسالة')
         .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1800)),
     ));
+  }
+  if (i.values[0] === '__claw') {
+    return i.showModal(new ModalBuilder().setCustomId('own_claw').setTitle('سحب فلوس لاعب').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('user').setLabel('ايدي ديسكورد للاعب')
+        .setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(30).setPlaceholder('مثال: 123456789012345678'))));
   }
   if (i.values[0] === '__ctax') {
     const db0 = load(); const t0 = tdb(db0);
@@ -890,6 +896,121 @@ async function handleOwnerCtButton(i) {
     components: [],
   });
   for (const x of res) { await notifyCompanyTax(x); await new Promise(r => setTimeout(r, 300)); }
+}
+
+/* ---- سحب الفلوس اللي دخلت من لاعب (تحويلات + نصيب الشركات من شراء أسهمه) ---- */
+const pendingClaw = new Map(); // token -> { userId, exp }
+
+// يرجع كل مبلغ دخل حسابات غيره بسببه ولسا ما انسحب (حسب اللي محفوظ عند البوت)
+function clawScan(db, userId) {
+  const b = bank.api.bankDb(db);
+  const t = tdb(db);
+  const items = [];
+  for (const src of Object.values(b.accounts).filter(a => a.userId === userId)) {
+    // 1) تحويلات بنكية منه (تنحفظ بسجل عمليات المستلم مع ايبان المرسل)
+    for (const acct of Object.values(b.accounts)) {
+      if (acct.guildId !== src.guildId || acct.userId === userId) continue;
+      for (const tx of acct.tx) {
+        if (tx.type !== 'transfer_in' || tx.peer?.iban !== src.iban) continue;
+        const rem = tx.amount - (tx.reclaimed || 0);
+        if (rem > 0) items.push({ kind: 'transfer', acct, tx, rem, label: 'تحويل بنكي' });
+      }
+    }
+    // 2) نصيب أصحاب الشركات (75%) من شراء أسهمه
+    const pf = t.portfolios[k(src.guildId, userId)];
+    for (const e of pf?.log || []) {
+      if (e.type !== 'buy') continue;
+      let paid = e.paid, to = e.to;
+      if (paid === undefined) { // عملية قديمة: نحسبها بالقاعدة (75%) إذا الشركة لمستثمر ثاني
+        const reg = t.companies.find(c => c.sym === e.sym);
+        if (reg && reg.owner !== userId) { paid = Math.floor(e.total * FOUNDER_SHARE); to = reg.owner; } else paid = 0;
+      }
+      const rem = (paid || 0) - (e.reclaimed || 0);
+      const oacct = to && b.accounts[k(src.guildId, to)];
+      if (rem > 0 && oacct) items.push({ kind: 'shares', acct: oacct, entry: e, rem, label: `أسهم ${e.sym}` });
+    }
+  }
+  return items;
+}
+
+function clawSummary(db, items) {
+  const by = new Map();
+  for (const it of items) {
+    const key = `${it.acct.guildId}:${it.acct.userId}`;
+    const row = by.get(key) || { name: db.ids[key]?.name || it.acct.userId, transfer: 0, shares: 0, balance: it.acct.balance };
+    row[it.kind] += it.rem;
+    by.set(key, row);
+  }
+  return [...by.values()].sort((a, b) => (b.transfer + b.shares) - (a.transfer + a.shares));
+}
+
+function applyClaw(userId) {
+  const db = load();
+  const items = clawScan(db, userId);
+  let taken = 0, short = 0;
+  const who = new Set();
+  for (const it of items) {
+    const take = Math.min(it.rem, Math.max(0, it.acct.balance));
+    if (take > 0) {
+      it.acct.balance -= take;
+      pushTx(it.acct, { type: 'admin_remove', amount: take, ref: genRef(), note: 'استرداد من الإدارة' });
+      if (it.kind === 'shares') { // نرجع جزء ضريبة الدولة اللي انحسبت على هذا الإيراد
+        it.acct.taxDue = Math.max(0, (it.acct.taxDue || 0) - Math.floor(take * 0.25));
+        if (!it.acct.taxDue) { it.acct.taxSince = null; it.acct.taxNotified = false; }
+      }
+      const holder = it.tx || it.entry;
+      holder.reclaimed = (holder.reclaimed || 0) + take;
+      taken += take; who.add(it.acct.userId);
+    }
+    short += it.rem - take;
+  }
+  if (items.length) save(db);
+  return { taken, short, recipients: who.size };
+}
+
+async function handleOwnerClaw(i) { // مودل الايدي -> معاينة وتأكيد
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const uid = (normDigits(i.fields.getTextInputValue('user')).match(/\d{15,22}/) || [])[0];
+  if (!uid) return i.reply({ content: 'اكتب ايدي ديسكورد صحيح (أرقام).' });
+  const db = load();
+  const items = clawScan(db, uid);
+  if (!items.length) return i.reply({ content: 'ما لقيت أي فلوس دخلت من هذا اللاعب لحسابات ثانية (حسب اللي محفوظ عند البوت).' });
+  for (const [tk, p] of pendingClaw) if (p.exp < Date.now()) pendingClaw.delete(tk);
+  const token = crypto.randomBytes(5).toString('hex');
+  pendingClaw.set(token, { userId: uid, exp: Date.now() + 10 * 60 * 1000 });
+  const rows = clawSummary(db, items);
+  const sum = key => items.filter(x => x.kind === key).reduce((n, x) => n + x.rem, 0);
+  const possible = items.reduce((n, x) => n + Math.min(x.rem, Math.max(0, x.acct.balance)), 0);
+  const payload = {
+    embeds: [tcard([
+      '# __Money Recovery__', '## __سحب فلوس لاعب__', LINE,
+      `اللاعب: **${db.ids[Object.keys(db.ids).find(x => x.endsWith(`:${uid}`)) || '']?.name || uid}** (\`${uid}\`)`,
+      `**تحويلات بنكية:** ${money(sum('transfer'))}`,
+      `**نصيب شركات من شراء أسهمه:** ${money(sum('shares'))}${items.some(x => x.entry && x.entry.paid === undefined) ? ' (بعضها تقديري للعمليات القديمة)' : ''}`,
+      `**الإجمالي:** ${money(sum('transfer') + sum('shares'))} | **اللي ينسحب فعلاً الحين:** ${money(possible)}`,
+      'الفلوس تنسحب من حسابات المستلمين (وتنشال من النظام ما ترجع لأحد). إذا رصيد المستلم أقل من المبلغ ينسحب اللي موجود بس، والباقي يتسحب لو شغلت الخيار مرة ثانية بعدين.',
+      LINE,
+    ].join('\n'), rows.slice(0, 20).map(r => ({ name: r.name, value: `تحويلات: ${fmt(r.transfer)}\nأسهم: ${fmt(r.shares)}\nرصيده: ${fmt(r.balance)}`, inline: true })))],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`own_clawok:${token}`).setLabel('تأكيد السحب').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId(`own_clawno:${token}`).setLabel('إلغاء').setStyle(ButtonStyle.Secondary),
+    )],
+  };
+  return i.reply(payload);
+}
+
+async function handleOwnerClawButton(i) {
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const [kind, token] = i.customId.split(':');
+  const p = pendingClaw.get(token);
+  pendingClaw.delete(token);
+  if (kind === 'own_clawno') return i.update({ content: 'تم الإلغاء.', embeds: [], components: [] });
+  if (!p || p.exp < Date.now()) return i.update({ content: 'انتهت صلاحية الطلب. ابدأ من جديد.', embeds: [], components: [] });
+  const r = applyClaw(p.userId);
+  return i.update({
+    embeds: [tcard(`# __Done__\n## __تم سحب الفلوس__\n${LINE}\nانسحب **${money(r.taken)}** من **${r.recipients}** حساب.\n${r.short > 0 ? `باقي **${money(r.short)}** ما انسحب لأن أرصدة المستلمين ما تكفي.` : 'انسحب كل المبلغ.'}\n${LINE}`)],
+    components: [],
+  });
 }
 
 // يوصل صاحب الشركة إشعار بالخاص لما أحد يشتري من أسهمها وتنزل له فلوس
@@ -1158,6 +1279,8 @@ async function handle(i) {
   if (i.isModalSubmit() && i.customId.startsWith('own_set:')) { await handleOwnerSet(i); return true; }
   if (i.isModalSubmit() && i.customId === 'own_dm') { await handleOwnerDm(i); return true; }
   if (i.isButton() && (i.customId === 'own_taxok' || i.customId === 'own_taxno')) { await handleOwnerTaxButton(i); return true; }
+  if (i.isModalSubmit() && i.customId === 'own_claw') { await handleOwnerClaw(i); return true; }
+  if (i.isButton() && (i.customId.startsWith('own_clawok:') || i.customId.startsWith('own_clawno:'))) { await handleOwnerClawButton(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'own_ctpick') { await handleOwnerCtPick(i); return true; }
   if (i.isModalSubmit() && i.customId.startsWith('own_ctamt:')) { await handleOwnerCtAmount(i); return true; }
   if (i.isButton() && (i.customId.startsWith('own_ctok:') || i.customId.startsWith('own_ctno:'))) { await handleOwnerCtButton(i); return true; }
@@ -1167,5 +1290,5 @@ async function handle(i) {
 module.exports = {
   commands, handle, start, closePortfolioSync, handleOwnerMessage,
   api: { addCompany: opAddCompany, portfolioSummary, refreshBoards: () => updateBoards(), COMPANIES, MIN_PRICE, MAX_PRICE, MAX_COMPANIES },
-  _t: { pendingCT, parseBigAmount, manualTaxCandidates, applyManualCompanyTax, handleOwnerCtPick, handleOwnerCtAmount, handleOwnerCtButton, taxableCompanies, applyCompanyTax, notifyFounderBuy, notifyCompanyTax, handleOwnerTaxButton, handleOwnerDm, notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
+  _t: { pendingClaw, clawScan, applyClaw, handleOwnerClaw, handleOwnerClawButton, pendingCT, parseBigAmount, manualTaxCandidates, applyManualCompanyTax, handleOwnerCtPick, handleOwnerCtAmount, handleOwnerCtButton, taxableCompanies, applyCompanyTax, notifyFounderBuy, notifyCompanyTax, handleOwnerTaxButton, handleOwnerDm, notifyOwner, ownerPanel, handleOwnerPick, handleOwnerSet, opAddCompany, setClient: c => { clientRef = c; }, tick, tdb, opBuy, opSell, opCreatePortfolio, opToggleAlert, notifyAlerts, findCompany, buildBoardSvg, COMPANIES, MAX_PRICE, MIN_PRICE },
 };
