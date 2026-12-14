@@ -14,7 +14,10 @@ const BRAND = 'Drift Time Companies';
 const FOOTER = { text: 'DRF SYSTEM | Drift Time Companies' };
 const EPH = MessageFlags.Ephemeral;
 const TICK_MS = 30 * 1000;        // كل كم ثانية تتحرك الأسعار
-const OIL_PRODUCTION_MS = 5 * 60 * 1000; // دورة إنتاج المصافي
+const OIL_ORDER_MIN_MS = 5 * 60 * 1000; // أقل مدة بين طلبات التصدير
+const OIL_TAX_RATE = 0.30; // ضريبة تصدير النفط للدولة لكل برميل
+const OIL_PRICE_MIN = 110;
+const OIL_PRICE_MAX = 1000;
 const MAX_QTY = 1000000;          // أقصى كمية للأمر الواحد
 const HISTORY = 60;               // نقاط تاريخ السعر المحفوظة (متابع الأسعار)
 const RES_MIN = 100, RES_MAX = 200; // سعر المورد الواحد
@@ -33,17 +36,12 @@ const INDUSTRIES = {
     // أسعار العقارات: ترتفع كثير وتنزل خفيف
     profile: { up: 0.65, upMin: 0.005, upMax: 0.04, downMin: 0.003, downMax: 0.02, lo: 0.8, hi: 10 },
   },
-  // قطاع النفط الجديد: شركة تشغيل حقول ومصافي. الإنتاج الأساسي يتراكم تلقائياً
-  // ويستطيع المالك تطوير المخزون وبيع/تصدير المنتجات من لوحة الشركات.
+  // النفط: مادة خام بـ100 ريال للبرميل، وتصنيع يدوي. سعر التصدير يبدأ 110 ويتذبذب بين 110 و1,000 ريال.
   oil: {
-    name: 'نفط ومصافي',
-    resources: [{ id: 'rig', name: 'معدات حفر' }, { id: 'fuel', name: 'وقود تشغيل' }, { id: 'chem', name: 'مواد تكرير' }],
-    products: [
-      { id: 'crude', name: 'نفط خام', need: 100, base: 240000 },
-      { id: 'diesel', name: 'ديزل مكرر', need: 250, base: 560000 },
-      { id: 'gas', name: 'بنزين مكرر', need: 400, base: 920000 },
-    ],
-    profile: { up: 0.54, upMin: 0.02, upMax: 0.16, downMin: 0.01, downMax: 0.09, lo: 0.55, hi: 5 },
+    name: 'نفط وتصدير',
+    resources: [{ id: 'crude_material', name: 'مواد خام نفطية' }],
+    products: [{ id: 'crude', name: 'برميل نفط', need: 1, base: OIL_PRICE_MIN }],
+    profile: { up: 0.55, upMin: 0.5, upMax: 4, downMin: 0.5, downMax: 3, lo: 1, hi: OIL_PRICE_MAX / OIL_PRICE_MIN },
   },
   cars: {
     name: 'سيارات',
@@ -97,9 +95,19 @@ function cdb(db) {
   const C = db.cos;
   C.companies ||= {}; C.seq ||= 0; C.res ||= {}; C.prod ||= {}; C.transfers ||= {}; C.assets ||= {};
   for (const [sid, ind] of Object.entries(INDUSTRIES)) {
-    for (const r of ind.resources) C.res[`${sid}.${r.id}`] ||= { price: Math.round(rnd(RES_MIN, RES_MAX)) };
+    for (const r of ind.resources) C.res[`${sid}.${r.id}`] ||= { price: sid === 'oil' ? 100 : Math.round(rnd(RES_MIN, RES_MAX)) };
+    if (sid === 'oil') for (const r of ind.resources) C.res[`${sid}.${r.id}`].price = 100;
     for (const p of ind.products) {
       C.prod[`${sid}.${p.id}`] ||= { price: p.base, prev: p.base, base: p.base, history: [p.base] };
+      // ترحيل سعر النفط القديم إلى نطاق السعر الجديد دون كسر بيانات السوق المحفوظة.
+      if (sid === 'oil' && p.id === 'crude') {
+        const market = C.prod['oil.crude'];
+        market.base = OIL_PRICE_MIN;
+        market.price = clamp(Math.round(Number(market.price) || OIL_PRICE_MIN), OIL_PRICE_MIN, OIL_PRICE_MAX);
+        market.prev = clamp(Math.round(Number(market.prev) || market.price), OIL_PRICE_MIN, OIL_PRICE_MAX);
+        market.history = Array.isArray(market.history) ? market.history.slice(-HISTORY).map(v => clamp(Math.round(Number(v) || OIL_PRICE_MIN), OIL_PRICE_MIN, OIL_PRICE_MAX)) : [market.price];
+        if (!market.history.length) market.history = [market.price];
+      }
     }
   }
   return C;
@@ -119,8 +127,9 @@ function tick() {
   const db = load();
   const C = cdb(db);
   for (const [sid, ind] of Object.entries(INDUSTRIES)) {
-    for (const r of ind.resources) { // الموارد تتحرك بين 100 و200
+    for (const r of ind.resources) { // المواد النفطية ثابتة التكلفة: 100 ريال للبرميل
       const m = C.res[`${sid}.${r.id}`];
+      if (sid === 'oil') { m.price = 100; continue; }
       let np = Math.round(m.price * (1 + (Math.random() - 0.5) * 0.04));
       if (np === m.price) np += Math.random() < 0.5 ? -1 : 1;
       m.price = clamp(np, RES_MIN, RES_MAX);
@@ -163,9 +172,15 @@ function opCreate(g, u, sector, name) {
   const C = cdb(db);
   if (myCompanies(C, g, u).some(c => c.sector === sector)) return { error: `عندك شركة **${ind.name}** بالفعل.` };
   if (Object.values(C.companies).some(c => c.guildId === g && norm(c.name) === norm(name))) return { error: 'يوجد شركة بنفس الاسم.' };
+  // مصنع النفط يتطلب 200,000 ريال عند الإنشاء.
+  if (sector === 'oil' && gt.acct.balance < 200000) return { error: `تحتاج **200,000 ريال** لإنشاء مصنع النفط. رصيدك الحالي: **${money(gt.acct.balance)}**.` };
+  if (sector === 'oil') {
+    gt.acct.balance -= 200000;
+    pushTx(gt.acct, { type: 'oil_factory', amount: 200000, ref: genRef(), note: 'إنشاء مصنع نفط وتصدير' });
+  }
   const id = `C${++C.seq}`;
   const co = { id, guildId: g, owner: u, sector, name, createdAt: new Date().toISOString(), inv: { res: {}, prod: {} }, made: 0, sold: 0, revenue: 0, profit: 0 };
-  if (sector === 'oil') co.factory = { level: 1, lastProductionAt: Date.now(), totalProduced: 0 };
+  if (sector === 'oil') co.factory = { purchasePrice: 200000, totalProduced: 0, nextOrderAt: Date.now() + 3 * 60 * 1000, ordersSent: 0 };
   C.companies[id] = co;
   save(db);
   return { co, ind, idr: gt.idr };
@@ -222,6 +237,7 @@ function opCraft(g, u, cid, pid, qtyText) {
   const out = (co.inv.prod[pid] ||= { qty: 0, cost: 0 });
   out.qty += q.value; out.cost += cost;
   co.made += q.value;
+  if (co.sector === 'oil') co.factory.totalProduced = (co.factory.totalProduced || 0) + q.value;
   save(db);
   return { co, p, qty: q.value, cost: Math.round(cost), stock: out.qty, idr: gt.idr };
 }
@@ -272,55 +288,95 @@ function closeSync(db, guildId, userId) {
 }
 
 /* ===================== مصانع النفط والتصدير ===================== */
+const OIL_COUNTRIES = ['اليابان', 'الصين', 'الهند', 'كوريا الجنوبية', 'ألمانيا', 'فرنسا', 'إيطاليا', 'تركيا', 'مصر', 'الإمارات', 'البحرين', 'سنغافورة', 'البرازيل', 'إسبانيا', 'هولندا'];
+
+// طلبات التصدير عشوائية، ولا يوجد أي تصنيع تلقائي. لا يصدر طلب إلا إذا كان المخزون يكفي.
 async function oilTick(client) {
   const db = load(), C = cdb(db), now = Date.now();
+  let changed = false;
   for (const co of Object.values(C.companies)) {
     if (co.sector !== 'oil') continue;
-    co.factory ||= { level: 1, lastProductionAt: now, totalProduced: 0 };
-    const elapsed = now - Number(co.factory.lastProductionAt || now);
-    const cycles = Math.floor(elapsed / OIL_PRODUCTION_MS);
-    if (cycles < 1) continue;
-    const qty = Math.min(5000, cycles * (10 + Math.max(0, co.factory.level - 1) * 5));
-    const slot = (co.inv.prod.crude ||= { qty: 0, cost: 0 });
-    slot.qty += qty;
-    co.factory.totalProduced = (co.factory.totalProduced || 0) + qty;
-    co.factory.lastProductionAt += cycles * OIL_PRODUCTION_MS;
+    co.factory ||= { purchasePrice: 200000, totalProduced: co.made || 0, nextOrderAt: now + OIL_ORDER_MIN_MS, ordersSent: 0 };
+    if (!co.factory.nextOrderAt) co.factory.nextOrderAt = now + OIL_ORDER_MIN_MS;
+    if (now < co.factory.nextOrderAt) continue;
+    const slot = co.inv.prod.crude;
+    if (!slot || slot.qty < 10) {
+      // لا نغرق الخاص برسائل إذا ما عنده مخزون؛ نعيد المحاولة لاحقاً.
+      co.factory.nextOrderAt = now + OIL_ORDER_MIN_MS;
+      changed = true;
+      continue;
+    }
+    const availableOrders = [10, 40, 100].filter(n => slot.qty >= n);
+    if (!availableOrders.length) {
+      co.factory.nextOrderAt = now + OIL_ORDER_MIN_MS;
+      changed = true;
+      continue;
+    }
+    const qty = availableOrders[Math.floor(Math.random() * availableOrders.length)];
+    const country = OIL_COUNTRIES[Math.floor(Math.random() * OIL_COUNTRIES.length)];
     const orderId = genRef();
-    C.transfers[`oil:${orderId}`] = { id: orderId, kind: 'oil_export', companyId: co.id, guildId: co.guildId, owner: co.owner, qty, status: 'pending', createdAt: now };
+    const unitPrice = C.prod['oil.crude'].price;
+    C.transfers[`oil:${orderId}`] = { id: orderId, kind: 'oil_export', companyId: co.id, guildId: co.guildId, owner: co.owner, qty, country, unitPrice, status: 'pending', createdAt: now };
+    co.factory.ordersSent = (co.factory.ordersSent || 0) + 1;
+    co.factory.nextOrderAt = now + OIL_ORDER_MIN_MS + Math.floor(Math.random() * 10 * 60 * 1000);
+    changed = true;
     if (client) {
       try {
         const owner = await client.users.fetch(co.owner);
-        await owner.send({ embeds: [ccard(['# __Oil Export Order__', '## __طلب تصدير نفطي__', LINE, `مصنع **${co.name}** أنتج **${fmt(qty)} برميل نفط خام**.`, `سعر السوق الحالي للبرميل: **${money(C.prod['oil.crude'].price)}**`, 'اختر شحن الكمية وبيعها بسعر السوق أو تخطي الطلب والاحتفاظ بالمخزون.', `رقم الطلب: \`${orderId}\``, LINE].join('\n'))], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`co_oil_ship:${orderId}`).setLabel('شحن وتصدير').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId(`co_oil_skip:${orderId}`).setLabel('تخطي').setStyle(ButtonStyle.Secondary))] });
+        const total = unitPrice * qty;
+        const taxPerBarrel = Math.round(unitPrice * OIL_TAX_RATE);
+        const tax = taxPerBarrel * qty;
+        await owner.send({ embeds: [ccard(['# __International Oil Request__', '## __طلب شراء نفط دولي__', LINE,
+          `🌍 **الدولة الطالبة:** ${country}`,
+          `🏭 **المصنع:** ${co.name}`,
+          `🛢️ **الكمية المطلوبة:** ${fmt(qty)} برميل`,
+          `💹 **سعر البرميل الحالي:** ${money(unitPrice)} (يتغير بين ${money(OIL_PRICE_MIN)} و${money(OIL_PRICE_MAX)})`,
+          `💰 **قيمة الطلب:** ${money(total)}`,
+          `🏛️ **ضريبة الدولة (30% لكل برميل):** ${money(tax)} (${money(Math.round(unitPrice * OIL_TAX_RATE))} للبرميل)`,
+          `📦 **المخزون بعد التصدير:** ${fmt(slot.qty - qty)} برميل`,
+          `رقم الطلب: \`${orderId}\``, LINE,
+          'وافق على التصدير لخصم الكمية وإيداع قيمة الطلب، أو ارفض للاحتفاظ بالمخزون.'].join('\n'))], components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`co_oil_ship:${orderId}`).setLabel('قبول وتصدير').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId(`co_oil_skip:${orderId}`).setLabel('رفض الطلب').setStyle(ButtonStyle.Secondary))] });
       } catch (e) { console.warn(`تعذر إرسال طلب تصدير النفط إلى ${co.owner}:`, e.message); }
     }
   }
-  save(db);
+  if (changed) save(db);
 }
 
 async function handleOilExport(i) {
   const [action, orderId] = i.customId.split(':');
   const db = load(), C = cdb(db), order = C.transfers[`oil:${orderId}`];
-  if (!order || order.status !== 'pending') return i.reply({ content: 'طلب التصدير منتهي أو غير موجود.', flags: EPH });
-  if (i.user.id !== order.owner) return i.reply({ content: 'طلب التصدير مخصص لمالك المصنع فقط.', flags: EPH });
+  if (!order || order.status !== 'pending') return i.reply({ embeds: [errEmbed('طلب التصدير منتهي أو غير موجود.')], flags: EPH });
+  if (i.user.id !== order.owner) return i.reply({ embeds: [errEmbed('طلب التصدير مخصص لمالك المصنع فقط.')], flags: EPH });
   const co = C.companies[order.companyId];
-  if (!co || co.owner !== i.user.id) return i.reply({ content: 'الشركة لم تعد مملوكة لك.', flags: EPH });
+  if (!co || co.owner !== i.user.id) return i.reply({ embeds: [errEmbed('الشركة لم تعد مملوكة لك.')], flags: EPH });
   if (action === 'co_oil_skip') {
-    order.status = 'skipped'; order.closedAt = Date.now(); save(db);
-    return i.update({ content: 'تم تخطي طلب التصدير، والمخزون محفوظ في المصنع.', embeds: [], components: [] });
+    order.status = 'rejected'; order.closedAt = Date.now(); save(db);
+    return i.update({ embeds: [ccard(['# __Order Rejected__', '## __تم رفض طلب التصدير__', LINE, `تم رفض طلب الدولة **${order.country || 'غير محددة'}**، ولم يتغير مخزون المصنع.`, `الكمية التي بقيت في المخزون: **${fmt(order.qty)} برميل**`, LINE].join('\n'))], components: [] });
   }
   const gt = gate(db, order.guildId, order.owner);
-  if (gt.error) return i.reply({ content: gt.error, flags: EPH });
+  if (gt.error) return i.reply({ embeds: [errEmbed(gt.error)], flags: EPH });
   const slot = co.inv.prod.crude;
-  if (!slot || slot.qty < order.qty) return i.reply({ content: 'المخزون تغيّر ولا يكفي لإتمام التصدير.', flags: EPH });
-  const price = C.prod['oil.crude'].price, total = price * order.qty;
-  if (gt.acct.balance + total > bank.api.MAX_BALANCE) return i.reply({ content: 'لا يمكن إيداع عائد التصدير بسبب حد الرصيد.', flags: EPH });
+  if (!slot || slot.qty < order.qty) return i.reply({ embeds: [errEmbed('المخزون تغيّر ولا يكفي لإتمام التصدير.')], flags: EPH });
+  const price = Number(order.unitPrice || C.prod['oil.crude'].price), total = price * order.qty;
+  const taxPerBarrel = Math.round(price * OIL_TAX_RATE);
+  const tax = taxPerBarrel * order.qty;
+  if (gt.acct.balance + total > bank.api.MAX_BALANCE) return i.reply({ embeds: [errEmbed('لا يمكن إيداع عائد التصدير بسبب حد الرصيد.')], flags: EPH });
   slot.qty -= order.qty; if (slot.qty <= 0) delete co.inv.prod.crude;
   gt.acct.balance += total;
-  const ref = genRef(); pushTx(gt.acct, { type: 'oil_export', amount: total, ref, note: `تصدير ${fmt(order.qty)} برميل` });
-  co.sold = (co.sold || 0) + order.qty; co.revenue = (co.revenue || 0) + total;
-  order.status = 'shipped'; order.closedAt = Date.now(); order.ref = ref;
+  // ضريبة تصدير النفط 30% من إجمالي قيمة الطلب وتُسجل مستحقة للدفع من نظام المستثمرين.
+  if (tax > 0) { gt.acct.taxDue = (gt.acct.taxDue || 0) + tax; if (!gt.acct.taxSince) gt.acct.taxSince = new Date().toISOString(); }
+  const ref = genRef(); pushTx(gt.acct, { type: 'oil_export', amount: total, ref, note: `تصدير ${fmt(order.qty)} برميل إلى ${order.country || 'دولة'}` });
+  co.sold = (co.sold || 0) + order.qty; co.revenue = (co.revenue || 0) + total; co.profit = (co.profit || 0) + (total - order.qty * 100);
+  order.status = 'shipped'; order.closedAt = Date.now(); order.ref = ref; order.finalPrice = price; order.tax = tax;
   save(db);
-  return i.update({ content: `تم شحن وتصدير **${fmt(order.qty)} برميل** بنجاح. العائد: **${money(total)}**. رقم العملية: ${ref}`, embeds: [], components: [] });
+  return i.update({ embeds: [ccard(['# __Oil Export Completed__', '## __تم التصدير بنجاح__', LINE,
+    `الدولة: **${order.country || 'غير محددة'}**`, `الكمية: **${fmt(order.qty)} برميل**`,
+    `سعر البرميل وقت البيع: **${money(price)}**`, `إجمالي المبلغ: **${money(total)}**`,
+    `ضريبة الدولة (30% لكل برميل): **${money(tax)}** (${money(taxPerBarrel)} لكل برميل)`,
+    `رصيدك البنكي: **${money(gt.acct.balance)}**`, `رقم العملية: \`${ref}\``,
+    'تقدر تسدد الضريبة المستحقة من نظام المستثمرين. كل طلب تصدير يُحسب له 30% من سعر كل برميل.', LINE].join('\n'))], components: [] });
 }
 
 /* ===================== الواجهات ===================== */
@@ -403,7 +459,7 @@ function mineEmbed(db, g, u, idr) {
     const ind = indOf(c);
     const res = ind.resources.map(r => `${r.name}: ${fmt(c.inv.res[r.id]?.qty || 0)}`).join(' | ');
     const prod = ind.products.map(p => `${p.name}: ${fmt(c.inv.prod[p.id]?.qty || 0)}`).join(' | ');
-    const factoryLine = c.sector === 'oil' ? `\n**المصفاة:** مستوى ${c.factory?.level || 1} | إجمالي الإنتاج ${fmt(c.factory?.totalProduced || 0)} برميل` : '';
+    const factoryLine = c.sector === 'oil' ? `\n**مصنع النفط:** ${money(c.factory?.purchasePrice || 200000)} | إجمالي المصنّع ${fmt(c.factory?.totalProduced || c.made || 0)} برميل | طلبات التصدير ${fmt(c.factory?.ordersSent || 0)} | سعر البرميل الآن ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} (من ${money(OIL_PRICE_MIN)} إلى ${money(OIL_PRICE_MAX)})` : '';
     fields.push({
       name: `${c.name} | ${ind.name}`,
       value: [`**الموارد:** ${res}`, `**المنتجات:** ${prod}${factoryLine}`,  `صنعت: **${fmt(c.made)}** | بعت: **${fmt(c.sold)}**`, `الإيرادات: **${money(c.revenue)}** | الربح: **${signed(Math.round(c.profit))}**`].join('\n'),
@@ -664,7 +720,7 @@ async function handleModal(i, client) {
     const r = opCreate(g, u, id.split(':')[1], i.fields.getTextInputValue('name'));
     if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
     await i.editReply({ embeds: [ccard([`# __Company Created__`, `## __تم إنشاء شركتك__`, LINE, `تم إنشاء شركة **${r.co.name}** في قطاع **${r.ind.name}**.`,
-      'ابدأ بـ **شراء موارد**، وبعدها **تصنيع** ثم **بيع منتجات**. قطاع النفط مخصص للمصافي، وقطاع السيارات لإنتاج المركبات.', LINE].join('\n'))] });
+      'ابدأ بـ **شراء موارد**، وبعدها **تصنيع يدوي** ثم انتظر طلبات التصدير. مصنع النفط تكلفته 200,000 ريال، والبرميل يحتاج مادة خام واحدة تكلف 100 ريال. سعر تصدير البرميل يبدأ من 110 ريال ويتغير حسب السوق حتى 1,000 ريال، وضريبة التصدير 30% من سعر كل برميل.', LINE].join('\n'))] });
     return blog(i.guild, 'شركات | شركة جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name} | ${r.ind.name}`, inline: true }]);
   }
 
