@@ -24,6 +24,7 @@ const bank = require('./bank');
 const activation = require('./activation');
 const trading = require('./trading');
 const invest = require('./invest');
+const companies = require('./companies');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
@@ -59,7 +60,7 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands);
+].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands).concat(companies.commands);
 
 /* ===================== واجهات ===================== */
 function panelRow() {
@@ -433,6 +434,7 @@ const mainHandler = async interaction => {
     if (await bank.handle(interaction, client)) return;
     if (await trading.handle(interaction, client)) return;
     if (await invest.handle(interaction, client)) return;
+    if (await companies.handle(interaction, client)) return;
     if (await activation.handle(interaction, client)) return;
 
     /* ---- أوامر سلاش ---- */
@@ -591,6 +593,7 @@ const mainHandler = async interaction => {
         const closedAcct = bank.closeAccountSync(db, g.id, userId); // والحساب البنكي كذلك
         trading.closePortfolioSync(db, g.id, userId); // ومحفظة الأسهم
         invest.closeSync(db, g.id, userId); // والمستثمر واستثماراته
+        companies.closeSync(db, g.id, userId); // وشركاته (إنتاج)
         save(db);
         fs.rmSync(imgPath(g.id, userId), { force: true });
         identity.removeFiles(g.id, userId);
@@ -754,6 +757,7 @@ client.once(Events.ClientReady, async () => {
   trading.start(client); // سوق الأسهم (تحديث كل 30 ثانية)
   bank.start(client); // فحص القروض المتأخرة والضرائب
   invest.start(client); // تسوية الاستثمارات
+  companies.start(); // نظام الشركات (حركة الأسعار)
   setTimeout(autoBackup, 60 * 1000);
   setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {

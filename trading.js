@@ -31,6 +31,7 @@ const BOOSTED = { DTN: { pUp: 0, up: 1.0, down: 0.95, news: 0.02, drift: 0.002 }
 const COMPANY_TAX = 250000;            // ضريبة الدولة على الشركة الكبيرة (تنضاف لضرائب صاحبها)
 const COMPANY_TAX_PRICE = 100000;      // الشركة اللي سعر سهمها وصل هذا الرقم أو أكثر
 const COMPANY_TAX_EARNINGS = 100000;   // أو اللي إيراداتها (شراء الناس + قسمة الارتفاع) وصلت هذا الرقم أو أكثر
+const MAX_OWNER_COMPANIES = 5; // أقصى شركات أسهم للشخص الواحد
 const MAX_COMPANIES = 12;     // أقصى عدد شركات بالسوق
 const START_PRICE = 100;      // سعر البداية لكل سهم
 const MIN_PRICE = 10;         // أقل سعر للسهم
@@ -117,7 +118,7 @@ function opAddCompany(g, u, { name, sym, price }) {
   const t = tdb(db);
   name = String(name || '').trim().replace(/\s+/g, ' ');
   if (name.length < 2 || name.length > 40) return { error: 'اسم الشركة لازم يكون من **2 إلى 40** حرف.' };
-  if (t.companies.some(c => c.owner === u && c.guildId === g)) return { error: 'عندك شركة بالفعل. **لكل مستثمر شركة وحدة**.' };
+  if (t.companies.filter(c => c.owner === u && c.guildId === g).length >= MAX_OWNER_COMPANIES) return { error: `وصلت للحد الأقصى من شركات الأسهم (**${MAX_OWNER_COMPANIES}** شركات لكل مستثمر).` };
   if (COMPANIES.length >= MAX_COMPANIES) return { error: `سوق الأسهم وصل للحد الأقصى (**${MAX_COMPANIES}** شركات).` };
   const p = Math.round(Number(price));
   if (!Number.isFinite(p) || p < MIN_PRICE || p > MAX_PRICE) return { error: `سعر البداية لازم يكون بين **${fmt(MIN_PRICE)}** و **${fmt(MAX_PRICE)}**.` };
