@@ -48,18 +48,18 @@ const INDUSTRIES = {
     resources: [{ id: 'steel', name: 'حديد السيارات' }, { id: 'parts', name: 'قطع ميكانيكية' }, { id: 'electronics', name: 'أنظمة إلكترونية' }],
     // كتالوج موديلات فعلية؛ يختار اللاعب الموديل عند التصنيع والبيع ونقل الملكية.
     products: [
-      { id: 'kia_k4', name: 'Kia K4', need: 1, base: 50000 },
-      { id: 'kia_k5', name: 'Kia K5', need: 1, base: 65000 },
-      { id: 'kia_k8', name: 'Kia K8', need: 1, base: 90000 },
-      { id: 'kia_k9', name: 'Kia K9', need: 1, base: 120000 },
-      { id: 'toyota_corolla', name: 'Toyota Corolla', need: 1, base: 52000 },
-      { id: 'toyota_camry', name: 'Toyota Camry', need: 1, base: 70000 },
-      { id: 'toyota_land_cruiser', name: 'Toyota Land Cruiser', need: 1, base: 150000 },
-      { id: 'hyundai_elantra', name: 'Hyundai Elantra', need: 1, base: 48000 },
-      { id: 'hyundai_sonata', name: 'Hyundai Sonata', need: 1, base: 72000 },
-      { id: 'nissan_patrol', name: 'Nissan Patrol', need: 1, base: 155000 },
+      { id: 'kia_k4', name: 'Kia K4', need: 200, base: 50000 },
+      { id: 'kia_k5', name: 'Kia K5', need: 260, base: 65000 },
+      { id: 'kia_k8', name: 'Kia K8', need: 360, base: 90000 },
+      { id: 'kia_k9', name: 'Kia K9', need: 480, base: 120000 },
+      { id: 'toyota_corolla', name: 'Toyota Corolla', need: 210, base: 52000 },
+      { id: 'toyota_camry', name: 'Toyota Camry', need: 280, base: 70000 },
+      { id: 'toyota_land_cruiser', name: 'Toyota Land Cruiser', need: 600, base: 150000 },
+      { id: 'hyundai_elantra', name: 'Hyundai Elantra', need: 200, base: 48000 },
+      { id: 'hyundai_sonata', name: 'Hyundai Sonata', need: 290, base: 72000 },
+      { id: 'nissan_patrol', name: 'Nissan Patrol', need: 620, base: 155000 },
     ],
-    profile: { up: 0.52, upMin: 0.003, upMax: 0.015, downMin: 0.004, downMax: 0.018, lo: 0.85, hi: 1.35 },
+    profile: { up: 0.52, upMin: 0.003, upMax: 0.008, downMin: 0.003, downMax: 0.008, lo: 0.97, hi: 1.08 },
   },
   telecom: {
     name: 'اتصالات',
@@ -95,9 +95,9 @@ function cdb(db) {
   const C = db.cos;
   C.companies ||= {}; C.seq ||= 0; C.res ||= {}; C.prod ||= {}; C.transfers ||= {}; C.assets ||= {};
   for (const [sid, ind] of Object.entries(INDUSTRIES)) {
-    for (const r of ind.resources) C.res[`${sid}.${r.id}`] ||= { price: sid === 'oil' ? 100 : sid === 'cars' ? 10000 : Math.round(rnd(RES_MIN, RES_MAX)) };
+    for (const r of ind.resources) C.res[`${sid}.${r.id}`] ||= { price: sid === 'oil' ? 100 : sid === 'cars' ? 75 : Math.round(rnd(RES_MIN, RES_MAX)) };
     if (sid === 'oil') for (const r of ind.resources) C.res[`${sid}.${r.id}`].price = 70;
-    if (sid === 'cars') for (const r of ind.resources) C.res[`${sid}.${r.id}`].price = 10000;
+    if (sid === 'cars') for (const r of ind.resources) C.res[`${sid}.${r.id}`].price = 75;
     for (const p of ind.products) {
       C.prod[`${sid}.${p.id}`] ||= { price: p.base, prev: p.base, base: p.base, history: [p.base] };
       // ترحيل سعر النفط القديم إلى نطاق السعر الجديد دون كسر بيانات السوق المحفوظة.
@@ -112,13 +112,21 @@ function cdb(db) {
       // ترحيل أسعار موديلات السيارات القديمة إلى الأسعار المتوازنة الجديدة.
       if (sid === 'cars') {
         const market = C.prod[`cars.${p.id}`];
-        const lo = Math.round(p.base * 0.85), hi = Math.round(p.base * 1.35);
+        const lo = Math.round(p.base * 0.97), hi = Math.round(p.base * 1.08);
         market.base = p.base;
         market.price = clamp(Math.round(Number(market.price) || p.base), lo, hi);
         market.prev = clamp(Math.round(Number(market.prev) || market.price), lo, hi);
         market.history = Array.isArray(market.history) ? market.history.slice(-HISTORY).map(v => clamp(Math.round(Number(v) || p.base), lo, hi)) : [market.price];
         if (!market.history.length) market.history = [market.price];
       }
+    }
+  }
+  // إعادة تسعير مخزون موارد السيارات القديم على السعر الجديد الثابت (75 ريالًا للوحدة).
+  for (const co of Object.values(C.companies)) {
+    if (co.sector !== 'cars' || !co.inv?.res) continue;
+    for (const r of INDUSTRIES.cars.resources) {
+      const slot = co.inv.res[r.id];
+      if (slot) slot.cost = Math.max(0, Number(slot.qty) || 0) * 75;
     }
   }
   return C;
@@ -141,6 +149,7 @@ function tick() {
     for (const r of ind.resources) { // المواد النفطية ثابتة التكلفة: 70 ريال للبرميل
       const m = C.res[`${sid}.${r.id}`];
       if (sid === 'oil') { m.price = 70; continue; }
+      if (sid === 'cars') { m.price = 75; continue; }
       let np = Math.round(m.price * (1 + (Math.random() - 0.5) * 0.04));
       if (np === m.price) np += Math.random() < 0.5 ? -1 : 1;
       m.price = clamp(np, RES_MIN, RES_MAX);
@@ -425,7 +434,7 @@ function panelEmbed(hasBanner) {
     'أنشئ شركتك وابنِ مشروعك. الإنشاء **للمستثمرين فقط**.',
     '',
     '> ◆ **إنشاء شركة**: شركة أسهم أو عقارات أو نفط ومصافي أو سيارات أو اتصالات',
-    '> ◆ **شراء موارد**: اشترِ مواد التصنيع بأسعار تتحرك بين 100 و200',
+    '> ◆ **شراء موارد**: أسعار موارد السيارات ثابتة عند 75 ريالًا للوحدة، وبقية الموارد بين 100 و200',
     '> ◆ **تصنيع**: حوّل الموارد إلى منتجات (في العقارات: شقة وبيت وفيلا وقصر)',
     '> ◆ **بيع منتجات**: بع بسعر السوق وقت البيع',
     '> ◆ **متابع الأسعار**: أسعار المنتجات والموارد (العقارات ترتفع أكثر مما تنزل)',
@@ -734,7 +743,7 @@ async function handleModal(i, client) {
     const r = opCreate(g, u, id.split(':')[1], i.fields.getTextInputValue('name'));
     if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
     await i.editReply({ embeds: [ccard([`# __Company Created__`, `## __تم إنشاء شركتك__`, LINE, `تم إنشاء شركة **${r.co.name}** في قطاع **${r.ind.name}**.`,
-      'ابدأ بـ **شراء موارد**، وبعدها **تصنيع يدوي** ثم انتظر طلبات التصدير. مصنع النفط تكلفته 200,000 ريال، والبرميل يحتاج مادة خام واحدة تكلف 100 ريال. سعر تصدير البرميل يبدأ من 110 ريال ويتغير حسب السوق حتى 1,000 ريال، وضريبة التصدير 30% من سعر كل برميل.', LINE].join('\n'))] });
+      'ابدأ بـ **شراء موارد**، وبعدها **تصنيع يدوي**. مصنع النفط تكلفته 200,000 ريال، والبرميل يحتاج مادة خام واحدة تكلف 70 ريالًا. سعر التصدير يبدأ من 110 ريال ويتغير حتى 250 ريالًا، وضريبة التصدير 30% من قيمة كل برميل.', LINE].join('\n'))] });
     return blog(i.guild, 'شركات | شركة جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name} | ${r.ind.name}`, inline: true }]);
   }
 
