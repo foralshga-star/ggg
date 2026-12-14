@@ -757,7 +757,7 @@ client.once(Events.ClientReady, async () => {
   trading.start(client); // سوق الأسهم (تحديث كل 30 ثانية)
   bank.start(client); // فحص القروض المتأخرة والضرائب
   invest.start(client); // تسوية الاستثمارات
-  companies.start(); // نظام الشركات (حركة الأسعار)
+  companies.start(client); // نظام الشركات والمصانع والتصدير
   setTimeout(autoBackup, 60 * 1000);
   setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {

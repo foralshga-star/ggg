@@ -1,6 +1,6 @@
-// نظام شركات دريفت (عقارات / نفط / اتصالات + شركات الأسهم)
+// نظام شركات دريفت (عقارات / نفط ومصافي / سيارات / اتصالات + شركات الأسهم ونقل الملكية)
 const {
-  EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
+  EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle,
   AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags,
 } = require('discord.js');
 const { load, save, banner } = require('./store');
@@ -14,6 +14,7 @@ const BRAND = 'Drift Time Companies';
 const FOOTER = { text: 'DRF SYSTEM | Drift Time Companies' };
 const EPH = MessageFlags.Ephemeral;
 const TICK_MS = 30 * 1000;        // كل كم ثانية تتحرك الأسعار
+const OIL_PRODUCTION_MS = 5 * 60 * 1000; // دورة إنتاج المصافي
 const MAX_QTY = 1000000;          // أقصى كمية للأمر الواحد
 const HISTORY = 60;               // نقاط تاريخ السعر المحفوظة (متابع الأسعار)
 const RES_MIN = 100, RES_MAX = 200; // سعر المورد الواحد
@@ -32,15 +33,28 @@ const INDUSTRIES = {
     // أسعار العقارات: ترتفع كثير وتنزل خفيف
     profile: { up: 0.65, upMin: 0.005, upMax: 0.04, downMin: 0.003, downMax: 0.02, lo: 0.8, hi: 10 },
   },
+  // قطاع النفط الجديد: شركة تشغيل حقول ومصافي. الإنتاج الأساسي يتراكم تلقائياً
+  // ويستطيع المالك تطوير المخزون وبيع/تصدير المنتجات من لوحة الشركات.
   oil: {
-    name: 'نفط',
-    resources: [{ id: 'rig', name: 'معدات حفر' }, { id: 'fuel', name: 'وقود' }, { id: 'chem', name: 'مواد كيميائية' }],
+    name: 'نفط ومصافي',
+    resources: [{ id: 'rig', name: 'معدات حفر' }, { id: 'fuel', name: 'وقود تشغيل' }, { id: 'chem', name: 'مواد تكرير' }],
     products: [
-      { id: 'crude', name: 'برميل خام', need: 300, base: 200000 },
-      { id: 'diesel', name: 'ديزل', need: 800, base: 520000 },
-      { id: 'gas', name: 'بنزين', need: 1500, base: 1000000 },
+      { id: 'crude', name: 'نفط خام', need: 100, base: 240000 },
+      { id: 'diesel', name: 'ديزل مكرر', need: 250, base: 560000 },
+      { id: 'gas', name: 'بنزين مكرر', need: 400, base: 920000 },
     ],
-    profile: { up: 0.5, upMin: 0.05, upMax: 0.5, downMin: 0.05, downMax: 0.5, lo: 0.4, hi: 4 },
+    profile: { up: 0.54, upMin: 0.02, upMax: 0.16, downMin: 0.01, downMax: 0.09, lo: 0.55, hi: 5 },
+  },
+  cars: {
+    name: 'سيارات',
+    resources: [{ id: 'steel', name: 'حديد السيارات' }, { id: 'parts', name: 'قطع ميكانيكية' }, { id: 'electronics', name: 'أنظمة إلكترونية' }],
+    products: [
+      { id: 'economy', name: 'سيارة اقتصادية', need: 120, base: 85000 },
+      { id: 'sport', name: 'سيارة رياضية', need: 280, base: 260000 },
+      { id: 'luxury', name: 'سيارة فاخرة', need: 520, base: 620000 },
+      { id: 'supercar', name: 'سيارة خارقة', need: 900, base: 1250000 },
+    ],
+    profile: { up: 0.58, upMin: 0.015, upMax: 0.11, downMin: 0.01, downMax: 0.07, lo: 0.65, hi: 4.5 },
   },
   telecom: {
     name: 'اتصالات',
@@ -74,7 +88,7 @@ const pctText = (a, b) => (b ? `${a >= 0 ? '+' : '-'}${Math.abs((a / b) * 100).t
 function cdb(db) {
   db.cos ||= {};
   const C = db.cos;
-  C.companies ||= {}; C.seq ||= 0; C.res ||= {}; C.prod ||= {};
+  C.companies ||= {}; C.seq ||= 0; C.res ||= {}; C.prod ||= {}; C.transfers ||= {}; C.assets ||= {};
   for (const [sid, ind] of Object.entries(INDUSTRIES)) {
     for (const r of ind.resources) C.res[`${sid}.${r.id}`] ||= { price: Math.round(rnd(RES_MIN, RES_MAX)) };
     for (const p of ind.products) {
@@ -144,6 +158,7 @@ function opCreate(g, u, sector, name) {
   if (Object.values(C.companies).some(c => c.guildId === g && norm(c.name) === norm(name))) return { error: 'يوجد شركة بنفس الاسم.' };
   const id = `C${++C.seq}`;
   const co = { id, guildId: g, owner: u, sector, name, createdAt: new Date().toISOString(), inv: { res: {}, prod: {} }, made: 0, sold: 0, revenue: 0, profit: 0 };
+  if (sector === 'oil') co.factory = { level: 1, lastProductionAt: Date.now(), totalProduced: 0 };
   C.companies[id] = co;
   save(db);
   return { co, ind, idr: gt.idr };
@@ -249,6 +264,58 @@ function closeSync(db, guildId, userId) {
   for (const c of Object.values(C.companies)) if (c.guildId === guildId && c.owner === userId) delete C.companies[c.id];
 }
 
+/* ===================== مصانع النفط والتصدير ===================== */
+async function oilTick(client) {
+  const db = load(), C = cdb(db), now = Date.now();
+  for (const co of Object.values(C.companies)) {
+    if (co.sector !== 'oil') continue;
+    co.factory ||= { level: 1, lastProductionAt: now, totalProduced: 0 };
+    const elapsed = now - Number(co.factory.lastProductionAt || now);
+    const cycles = Math.floor(elapsed / OIL_PRODUCTION_MS);
+    if (cycles < 1) continue;
+    const qty = Math.min(5000, cycles * (10 + Math.max(0, co.factory.level - 1) * 5));
+    const slot = (co.inv.prod.crude ||= { qty: 0, cost: 0 });
+    slot.qty += qty;
+    co.factory.totalProduced = (co.factory.totalProduced || 0) + qty;
+    co.factory.lastProductionAt += cycles * OIL_PRODUCTION_MS;
+    const orderId = genRef();
+    C.transfers[`oil:${orderId}`] = { id: orderId, kind: 'oil_export', companyId: co.id, guildId: co.guildId, owner: co.owner, qty, status: 'pending', createdAt: now };
+    if (client) {
+      try {
+        const owner = await client.users.fetch(co.owner);
+        await owner.send({ embeds: [ccard(['# __Oil Export Order__', '## __طلب تصدير نفطي__', LINE, `مصنع **${co.name}** أنتج **${fmt(qty)} برميل نفط خام**.`, `سعر السوق الحالي للبرميل: **${money(C.prod['oil.crude'].price)}**`, 'اختر شحن الكمية وبيعها بسعر السوق أو تخطي الطلب والاحتفاظ بالمخزون.', `رقم الطلب: \`${orderId}\``, LINE].join('\n'))], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`co_oil_ship:${orderId}`).setLabel('شحن وتصدير').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId(`co_oil_skip:${orderId}`).setLabel('تخطي').setStyle(ButtonStyle.Secondary))] });
+      } catch (e) { console.warn(`تعذر إرسال طلب تصدير النفط إلى ${co.owner}:`, e.message); }
+    }
+  }
+  save(db);
+}
+
+async function handleOilExport(i) {
+  const [action, orderId] = i.customId.split(':');
+  const db = load(), C = cdb(db), order = C.transfers[`oil:${orderId}`];
+  if (!order || order.status !== 'pending') return i.reply({ content: 'طلب التصدير منتهي أو غير موجود.', flags: EPH });
+  if (i.user.id !== order.owner) return i.reply({ content: 'طلب التصدير مخصص لمالك المصنع فقط.', flags: EPH });
+  const co = C.companies[order.companyId];
+  if (!co || co.owner !== i.user.id) return i.reply({ content: 'الشركة لم تعد مملوكة لك.', flags: EPH });
+  if (action === 'co_oil_skip') {
+    order.status = 'skipped'; order.closedAt = Date.now(); save(db);
+    return i.update({ content: 'تم تخطي طلب التصدير، والمخزون محفوظ في المصنع.', embeds: [], components: [] });
+  }
+  const gt = gate(db, order.guildId, order.owner);
+  if (gt.error) return i.reply({ content: gt.error, flags: EPH });
+  const slot = co.inv.prod.crude;
+  if (!slot || slot.qty < order.qty) return i.reply({ content: 'المخزون تغيّر ولا يكفي لإتمام التصدير.', flags: EPH });
+  const price = C.prod['oil.crude'].price, total = price * order.qty;
+  if (gt.acct.balance + total > bank.api.MAX_BALANCE) return i.reply({ content: 'لا يمكن إيداع عائد التصدير بسبب حد الرصيد.', flags: EPH });
+  slot.qty -= order.qty; if (slot.qty <= 0) delete co.inv.prod.crude;
+  gt.acct.balance += total;
+  const ref = genRef(); pushTx(gt.acct, { type: 'oil_export', amount: total, ref, note: `تصدير ${fmt(order.qty)} برميل` });
+  co.sold = (co.sold || 0) + order.qty; co.revenue = (co.revenue || 0) + total;
+  order.status = 'shipped'; order.closedAt = Date.now(); order.ref = ref;
+  save(db);
+  return i.update({ content: `تم شحن وتصدير **${fmt(order.qty)} برميل** بنجاح. العائد: **${money(total)}**. رقم العملية: ${ref}`, embeds: [], components: [] });
+}
+
 /* ===================== الواجهات ===================== */
 function ccard(desc, fields) {
   const e = new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND }).setDescription(desc).setFooter(FOOTER).setTimestamp();
@@ -260,11 +327,13 @@ function menuRow() {
   return new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder().setCustomId('co_menu').setPlaceholder('اختر من نظام الشركات')
       .addOptions(
-        { label: 'إنشاء شركة', value: 'create', description: 'شركة أسهم أو عقارات أو نفط أو اتصالات (للمستثمرين)' },
+        { label: 'إنشاء شركة', value: 'create', description: 'شركة أسهم أو عقارات أو نفط ومصافي أو سيارات أو اتصالات (للمستثمرين)' },
         { label: 'شركاتي', value: 'mine', description: 'مخزونك وموراد شركاتك وأرباحك' },
         { label: 'شراء موارد', value: 'buy', description: 'اشترِ موارد التصنيع لشركتك' },
         { label: 'تصنيع', value: 'craft', description: 'صنّع منتجات من الموارد' },
         { label: 'بيع منتجات', value: 'sell', description: 'بع منتجاتك الجاهزة بسعر السوق' },
+        { label: 'نقل ملكية', value: 'transfer', description: 'اعرض سيارة أو عقار للبيع للاعب آخر بموافقته' },
+        { label: 'أصولي', value: 'assets', description: 'عرض السيارات والعقارات المسجلة باسمك' },
         { label: 'متابع الأسعار', value: 'prices', description: 'أسعار المنتجات والموارد الحالية' },
         { label: 'إعادة الاختيار', value: 'reset', description: 'ارجع القائمة لوضعها الأول' },
       ),
@@ -278,7 +347,7 @@ function panelEmbed(hasBanner) {
     LINE,
     'أنشئ شركتك وابنِ مشروعك. الإنشاء **للمستثمرين فقط**.',
     '',
-    '> ◆ **إنشاء شركة**: شركة أسهم (تنضاف لسوق الأسهم) أو شركة عقارات أو نفط أو اتصالات',
+    '> ◆ **إنشاء شركة**: شركة أسهم أو عقارات أو نفط ومصافي أو سيارات أو اتصالات',
     '> ◆ **شراء موارد**: اشترِ مواد التصنيع بأسعار تتحرك بين 100 و200',
     '> ◆ **تصنيع**: حوّل الموارد إلى منتجات (في العقارات: شقة وبيت وفيلا وقصر)',
     '> ◆ **بيع منتجات**: بع بسعر السوق وقت البيع',
@@ -327,9 +396,10 @@ function mineEmbed(db, g, u, idr) {
     const ind = indOf(c);
     const res = ind.resources.map(r => `${r.name}: ${fmt(c.inv.res[r.id]?.qty || 0)}`).join(' | ');
     const prod = ind.products.map(p => `${p.name}: ${fmt(c.inv.prod[p.id]?.qty || 0)}`).join(' | ');
+    const factoryLine = c.sector === 'oil' ? `\n**المصفاة:** مستوى ${c.factory?.level || 1} | إجمالي الإنتاج ${fmt(c.factory?.totalProduced || 0)} برميل` : '';
     fields.push({
       name: `${c.name} | ${ind.name}`,
-      value: [`**الموارد:** ${res}`, `**المنتجات:** ${prod}`, `صنعت: **${fmt(c.made)}** | بعت: **${fmt(c.sold)}**`, `الإيرادات: **${money(c.revenue)}** | الربح: **${signed(Math.round(c.profit))}**`].join('\n'),
+      value: [`**الموارد:** ${res}`, `**المنتجات:** ${prod}${factoryLine}`,  `صنعت: **${fmt(c.made)}** | بعت: **${fmt(c.sold)}**`, `الإيرادات: **${money(c.revenue)}** | الربح: **${signed(Math.round(c.profit))}**`].join('\n'),
     });
   }
   const stock = (db.trade?.companies || []).filter(c => c.owner === u && c.guildId === g);
@@ -373,6 +443,12 @@ async function handleMenu(i) {
   const C = cdb(db);
 
   if (choice === 'mine') { resetMenu(); save(db); return i.reply({ embeds: [mineEmbed(db, g, u, lg.idr)], flags: EPH }); }
+  if (choice === 'assets') {
+    resetMenu();
+    const owned = Object.values(C.assets).filter(a => a.guildId === g && a.owner === u && !a.transferred);
+    const fields = owned.slice(0, 25).map(a => ({ name: `${a.name} · ${a.kind}`, value: `رقم الأصل: \`${a.id}\`\nالقيمة المسجلة: **${money(a.value)}**`, inline: true }));
+    return i.reply({ embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, owned.length ? `عدد أصولك: **${owned.length}**` : 'ما عندك أصول مسجلة. تقدر تشتري سيارة/عقار من عروض نقل الملكية.', LINE].join('\n'), fields)], flags: EPH });
+  }
 
   const gt = gate(db, g, u);
   if (gt.error) return err(gt.error);
@@ -381,7 +457,7 @@ async function handleMenu(i) {
     if (!isInvestor(db, g, u)) return err('إنشاء الشركات **للمستثمرين فقط**.\nصِر مستثمر من **نظام المستثمرين** أول.');
     resetMenu();
     return i.reply({
-      embeds: [ccard(['# __New Company__', '## __إنشاء شركة__', LINE, 'اختر نوع الشركة:', '> **شركة أسهم**: تنضاف لسوق الأسهم ويشتري منها الناس (تقدر تسوي أكثر من وحدة)', '> **عقارات / نفط / اتصالات**: شركة إنتاج، تشتري موارد وتصنّع وتبيع', LINE].join('\n'))],
+      embeds: [ccard(['# __New Company__', '## __إنشاء شركة__', LINE, 'اختر نوع الشركة:', '> **شركة أسهم**: تنضاف لسوق الأسهم ويشتري منها الناس (تقدر تسوي أكثر من وحدة)', '> **عقارات / نفط ومصافي / سيارات / اتصالات**: شركات إنتاج تشتري الموارد وتصنّع وتبيع', LINE].join('\n'))],
       components: [new ActionRowBuilder().addComponents(
         new StringSelectMenuBuilder().setCustomId('co_newtype').setPlaceholder('اختر نوع الشركة')
           .addOptions({ label: 'شركة أسهم', value: 'stock', description: 'تنضاف لسوق الأسهم' },
@@ -393,7 +469,23 @@ async function handleMenu(i) {
 
   // الشراء والتصنيع والبيع: نعرض قائمة الخيارات (مورد / منتج) لكل شركاتك
   const mine = myCompanies(C, g, u);
-  if (!mine.length) return err('ما عندك شركة إنتاج. اختر **إنشاء شركة** وسوِّ شركة عقارات أو نفط أو اتصالات.');
+  if (choice === 'transfer') {
+    const options = [];
+    for (const c of mine.filter(x => ['cars', 'estate'].includes(x.sector))) {
+      const ind = indOf(c);
+      for (const p of ind.products) {
+        const slot = c.inv.prod[p.id];
+        if (slot?.qty > 0) options.push({ label: `${p.name} | مخزون ${c.name}`.slice(0, 100), value: `${c.id}:${p.id}`, description: `المتوفر ${fmt(slot.qty)} — تسجيل أصل ونقله` });
+      }
+    }
+    for (const a of Object.values(C.assets).filter(x => x.guildId === g && x.owner === u)) {
+      options.push({ label: `${a.name} | ملكي (${a.kind})`.slice(0, 100), value: `asset:${a.id}`, description: `قيمة مسجلة ${fmt(a.value)} — إعادة نقل الملكية` });
+    }
+    if (!options.length) return i.reply({ embeds: [errEmbed('ما عندك سيارات أو عقارات جاهزة للتسجيل كأصول. أنشئ شركة سيارات أو عقارات وصنّع منتجات أولاً.')], flags: EPH });
+    resetMenu();
+    return i.reply({ embeds: [ccard(['# __Ownership Transfer__', '## __نقل الملكية__', LINE, 'اختر السيارة أو العقار الذي تريد عرضه للاعب آخر. بعد ذلك أدخل آيدي المستلم والسعر. سيصل للمستلم طلب خاص، ولا تنتقل الملكية إلا بعد موافقته وإتمام الدفع.', LINE].join('\n'))], components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('co_transfer_pick').setPlaceholder('اختر الأصل').addOptions(options.slice(0, 25)))], flags: EPH });
+  }
+  if (!mine.length) return err('ما عندك شركة إنتاج. اختر **إنشاء شركة** وسوِّ شركة عقارات أو نفط ومصافي أو سيارات أو اتصالات.');
   resetMenu();
   const options = [];
   let desc = '';
@@ -440,10 +532,116 @@ async function handleNewType(i) {
   return i.showModal(textModal(`co_name:${v}`, `شركة ${INDUSTRIES[v].name}`, [{ id: 'name', label: 'اسم الشركة', max: 40 }]));
 }
 
-async function handleModal(i) {
+async function handleTransferPick(i) {
+  const selected = i.values[0];
+  if (selected.startsWith('asset:')) {
+    return i.showModal(textModal(`co_asset_transfer:${selected.slice(6)}`, 'إعادة نقل ملكية أصل', [
+      { id: 'buyer', label: 'آيدي اللاعب المستلم', max: 22, placeholder: 'ضع آيدي ديسكورد' },
+      { id: 'price', label: 'سعر الأصل بالريال', max: 14, placeholder: 'مثال: 150000' },
+    ]));
+  }
+  const [cid, pid] = selected.split(':');
+  return i.showModal(textModal(`co_transfer:${cid}:${pid}`, 'عرض نقل الملكية', [
+    { id: 'buyer', label: 'آيدي اللاعب المستلم', max: 22, placeholder: 'ضع آيدي ديسكورد' },
+    { id: 'price', label: 'سعر الأصل بالريال', max: 14, placeholder: 'مثال: 150000' },
+  ]));
+}
+
+async function createTransferOffer(i, client, cid, pid) {
+  const g = i.guild.id, u = i.user.id;
+  const buyerId = normDigits(i.fields.getTextInputValue('buyer')).trim();
+  const price = Number(normDigits(i.fields.getTextInputValue('price')).replace(/[,،٬\s]/g, ''));
+  if (!/^\d{17,20}$/.test(buyerId) || buyerId === u) return i.editReply({ embeds: [errEmbed('آيدي المستلم غير صحيح أو لا يمكن أن يكون أنت.') ] });
+  if (!Number.isSafeInteger(price) || price < 1 || price > 1_000_000_000_000) return i.editReply({ embeds: [errEmbed('اكتب سعراً صحيحاً أكبر من صفر.') ] });
+  const db = load(), C = cdb(db), co = C.companies[cid];
+  const gt = gate(db, g, u);
+  if (gt.error) return i.editReply({ embeds: [errEmbed(gt.error)] });
+  if (!co || co.owner !== u || co.guildId !== g || !['cars', 'estate'].includes(co.sector)) return i.editReply({ embeds: [errEmbed('الأصل غير متاح للنقل.') ] });
+  const product = INDUSTRIES[co.sector].products.find(p => p.id === pid);
+  const slot = co.inv.prod[pid];
+  if (!product || !slot || slot.qty < 1) return i.editReply({ embeds: [errEmbed('ما عاد عندك هذا الأصل في المخزون.') ] });
+  let buyer;
+  try { buyer = await client.users.fetch(buyerId); } catch { return i.editReply({ embeds: [errEmbed('ما قدرت ألقى حساب المستلم. تأكد من الآيدي.') ] }); }
+  const offerId = genRef();
+  C.transfers[offerId] = { id: offerId, guildId: g, seller: u, buyer: buyerId, companyId: cid, productId: pid, name: product.name, sector: co.sector, price, status: 'pending', createdAt: Date.now() };
+  save(db);
+  try {
+    await buyer.send({ embeds: [ccard(['# __Ownership Offer__', '## __عرض نقل ملكية__', LINE, `عندك عرض لشراء **${product.name}** من اللاعب <@${u}>.`, `**السعر:** ${money(price)}`, `**رقم العرض:** \`${offerId}\``, 'إذا وافقت، سيتم خصم المبلغ من حسابك البنكي وتحويله للبائع، ثم تسجيل الأصل باسمك.', LINE].join('\n'))], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`co_transfer_accept:${offerId}`).setLabel('قبول العرض').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId(`co_transfer_reject:${offerId}`).setLabel('رفض العرض').setStyle(ButtonStyle.Secondary))] });
+  } catch { delete C.transfers[offerId]; save(db); return i.editReply({ embeds: [errEmbed('تعذر إرسال رسالة خاصة للمستلم. تأكد أن رسائله الخاصة مفتوحة.') ] }); }
+  return i.editReply({ embeds: [ccard(['# __Offer Sent__', '## __تم إرسال عرض نقل الملكية__', LINE, `أرسلنا عرض **${product.name}** إلى <@${buyerId}> بسعر **${money(price)}**. لن تنتقل الملكية إلا بعد قبول العرض وإتمام الدفع.`, `رقم العرض: \`${offerId}\``].join('\n'))] });
+}
+
+async function createAssetTransferOffer(i, client, assetId) {
+  const g = i.guild.id, u = i.user.id;
+  const buyerId = normDigits(i.fields.getTextInputValue('buyer')).trim();
+  const price = Number(normDigits(i.fields.getTextInputValue('price')).replace(/[,،٬\s]/g, ''));
+  if (!/^\d{17,20}$/.test(buyerId) || buyerId === u) return i.editReply({ embeds: [errEmbed('آيدي المستلم غير صحيح أو لا يمكن أن يكون أنت.')] });
+  if (!Number.isSafeInteger(price) || price < 1 || price > 1_000_000_000_000) return i.editReply({ embeds: [errEmbed('اكتب سعراً صحيحاً أكبر من صفر.')] });
+  const db = load(), C = cdb(db), asset = C.assets[assetId];
+  const gt = gate(db, g, u);
+  if (gt.error) return i.editReply({ embeds: [errEmbed(gt.error)] });
+  if (!asset || asset.guildId !== g || asset.owner !== u) return i.editReply({ embeds: [errEmbed('هذا الأصل ليس مسجلاً باسمك.')] });
+  let buyer;
+  try { buyer = await client.users.fetch(buyerId); } catch { return i.editReply({ embeds: [errEmbed('ما قدرت ألقى حساب المستلم. تأكد من الآيدي.')] }); }
+  const offerId = genRef();
+  C.transfers[offerId] = { id: offerId, kind: 'asset_resale', assetId, guildId: g, seller: u, buyer: buyerId, name: asset.name, sector: asset.kind === 'سيارة' ? 'cars' : 'estate', price, status: 'pending', createdAt: Date.now() };
+  save(db);
+  try {
+    await buyer.send({ embeds: [ccard(['# __Ownership Offer__', '## __عرض إعادة نقل ملكية__', LINE, `يعرض عليك اللاعب <@${u}> شراء **${asset.name}** (${asset.kind}).`, `**السعر:** ${money(price)}`, `**رقم العرض:** \`${offerId}\``, 'إذا وافقت، سيتم خصم المبلغ من حسابك البنكي وتحويله للبائع وتحديث سجل الملكية.', LINE].join('\n'))], components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`co_transfer_accept:${offerId}`).setLabel('قبول العرض').setStyle(ButtonStyle.Success), new ButtonBuilder().setCustomId(`co_transfer_reject:${offerId}`).setLabel('رفض العرض').setStyle(ButtonStyle.Secondary))] });
+  } catch { delete C.transfers[offerId]; save(db); return i.editReply({ embeds: [errEmbed('تعذر إرسال رسالة خاصة للمستلم. تأكد أن رسائله الخاصة مفتوحة.')] }); }
+  return i.editReply({ embeds: [ccard(['# __Offer Sent__', '## __تم إرسال عرض إعادة نقل الملكية__', LINE, `أرسلنا عرض **${asset.name}** إلى <@${buyerId}> بسعر **${money(price)}**.`, `رقم العرض: \`${offerId}\``].join('\n'))] });
+}
+
+async function handleTransferButton(i) {
+  const [action, offerId] = i.customId.split(':');
+  const db = load(), C = cdb(db), offer = C.transfers[offerId];
+  if (!offer || offer.status !== 'pending') return i.reply({ content: 'هذا العرض منتهي أو غير موجود.', flags: EPH });
+  if (i.user.id !== offer.buyer) return i.reply({ content: 'هذا العرض مخصص للاعب المستلم فقط.', flags: EPH });
+  if (action === 'co_transfer_reject') {
+    offer.status = 'rejected'; offer.closedAt = Date.now(); save(db);
+    await i.update({ content: 'تم رفض عرض نقل الملكية.', embeds: [], components: [] });
+    return;
+  }
+  const buyerGate = gate(db, offer.guildId, offer.buyer);
+  if (buyerGate.error) return i.reply({ content: buyerGate.error, flags: EPH });
+  const sellerGate = gate(db, offer.guildId, offer.seller);
+  if (sellerGate.error) return i.reply({ content: 'تعذر إتمام العرض لأن حساب البائع غير مؤهل حالياً.', flags: EPH });
+  if (buyerGate.acct.balance < offer.price) return i.reply({ content: `رصيدك غير كافٍ. تحتاج ${money(offer.price)}.`, flags: EPH });
+  if (sellerGate.acct.balance + offer.price > bank.api.MAX_BALANCE) return i.reply({ content: 'لا يمكن إيداع المبلغ في حساب البائع بسبب حد الرصيد.', flags: EPH });
+  let assetId;
+  if (offer.kind === 'asset_resale') {
+    const asset = C.assets[offer.assetId];
+    if (!asset || asset.owner !== offer.seller || asset.guildId !== offer.guildId) { offer.status = 'cancelled'; save(db); return i.reply({ content: 'الأصل لم يعد باسم البائع؛ ألغي العرض.', flags: EPH }); }
+    assetId = asset.id;
+  } else {
+    const co = C.companies[offer.companyId], slot = co?.inv?.prod?.[offer.productId];
+    if (!co || co.owner !== offer.seller || !slot || slot.qty < 1) { offer.status = 'cancelled'; save(db); return i.reply({ content: 'الأصل لم يعد متاحاً؛ ألغي العرض.', flags: EPH }); }
+    const costPart = slot.cost * (1 / slot.qty);
+    slot.qty -= 1; slot.cost -= costPart;
+    if (slot.qty <= 0) delete co.inv.prod[offer.productId];
+    assetId = `A${offerId}`;
+    C.assets[assetId] = { id: assetId, guildId: offer.guildId, owner: offer.buyer, seller: offer.seller, name: offer.name, kind: offer.sector === 'cars' ? 'سيارة' : 'عقار', value: offer.price, acquiredAt: new Date().toISOString(), transferRef: null };
+  }
+  buyerGate.acct.balance -= offer.price; sellerGate.acct.balance += offer.price;
+  const ref = genRef();
+  pushTx(buyerGate.acct, { type: 'asset_buy', amount: -offer.price, ref, note: `شراء ${offer.name}` });
+  pushTx(sellerGate.acct, { type: 'asset_sale', amount: offer.price, ref, note: `بيع ${offer.name}` });
+  const assetRecord = C.assets[assetId];
+  assetRecord.owner = offer.buyer; assetRecord.seller = offer.seller; assetRecord.value = offer.price;
+  assetRecord.acquiredAt = new Date().toISOString(); assetRecord.transferRef = ref;
+  offer.status = 'accepted'; offer.closedAt = Date.now(); offer.assetId = assetId;
+  save(db);
+  await i.update({ content: `تم قبول العرض وإتمام الدفع. أصبحت ملكية **${offer.name}** باسمك. رقم العملية: ${ref}`, embeds: [], components: [] });
+  try { const seller = await i.client.users.fetch(offer.seller); await seller.send(`تم بيع **${offer.name}** إلى <@${offer.buyer}> بمبلغ ${money(offer.price)}. رقم العملية: ${ref}`); } catch {}
+}
+
+async function handleModal(i, client) {
   await i.deferReply({ flags: EPH });
   const g = i.guild.id, u = i.user.id;
   const id = i.customId;
+
+  if (id.startsWith('co_transfer:')) { const [, cid, pid] = id.split(':'); return createTransferOffer(i, client, cid, pid); }
+  if (id.startsWith('co_asset_transfer:')) return createAssetTransferOffer(i, client, id.split(':')[1]);
 
   if (id === 'co_stock') {
     let sym = ''; try { sym = i.fields.getTextInputValue('sym'); } catch { /* فاضي */ }
@@ -459,7 +657,7 @@ async function handleModal(i) {
     const r = opCreate(g, u, id.split(':')[1], i.fields.getTextInputValue('name'));
     if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
     await i.editReply({ embeds: [ccard([`# __Company Created__`, `## __تم إنشاء شركتك__`, LINE, `تم إنشاء شركة **${r.co.name}** في قطاع **${r.ind.name}**.`,
-      'ابدأ بـ **شراء موارد**، وبعدها **تصنيع** ثم **بيع منتجات**.', LINE].join('\n'))] });
+      'ابدأ بـ **شراء موارد**، وبعدها **تصنيع** ثم **بيع منتجات**. قطاع النفط مخصص للمصافي، وقطاع السيارات لإنتاج المركبات.', LINE].join('\n'))] });
     return blog(i.guild, 'شركات | شركة جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name} | ${r.ind.name}`, inline: true }]);
   }
 
@@ -495,17 +693,21 @@ async function handle(i) {
   if (i.isStringSelectMenu() && i.customId === 'co_menu') { await handleMenu(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'co_newtype') { await handleNewType(i); return true; }
   if (i.isStringSelectMenu() && i.customId.startsWith('co_pick:')) { await handlePick(i); return true; }
-  if (i.isModalSubmit() && (i.customId === 'co_stock' || i.customId.startsWith('co_name:') || i.customId.startsWith('co_q:'))) { await handleModal(i); return true; }
+  if (i.isStringSelectMenu() && i.customId === 'co_transfer_pick') { await handleTransferPick(i); return true; }
+  if (i.isButton() && (i.customId.startsWith('co_transfer_accept:') || i.customId.startsWith('co_transfer_reject:'))) { await handleTransferButton(i); return true; }
+  if (i.isButton() && (i.customId.startsWith('co_oil_ship:') || i.customId.startsWith('co_oil_skip:'))) { await handleOilExport(i); return true; }
+  if (i.isModalSubmit() && (i.customId === 'co_stock' || i.customId.startsWith('co_name:') || i.customId.startsWith('co_q:') || i.customId.startsWith('co_transfer:') || i.customId.startsWith('co_asset_transfer:'))) { await handleModal(i, client); return true; }
   return false;
 }
 
-function start() {
+function start(client) {
   const db = load(); cdb(db); save(db);
   setInterval(() => { try { tick(); } catch (e) { console.error('حركة أسعار الشركات:', e); } }, TICK_MS);
-  console.log('نظام الشركات شغال (أسعار تتحدث كل 30 ثانية)');
+  setInterval(() => { oilTick(client).catch(e => console.error('إنتاج وتصدير النفط:', e)); }, 60 * 1000);
+  console.log('نظام الشركات شغال: عقارات + نفط ومصافي + سيارات + اتصالات (الأسعار تتحدث كل 30 ثانية)');
 }
 
 module.exports = {
-  commands, handle, start, closeSync,
-  _t: { cdb, tick, opCreate, opBuyRes, opCraft, opSell, opStock, parseQty, INDUSTRIES, pricesEmbed, mineEmbed },
+  commands, handle, start, closeSync, oilTick,
+  _t: { cdb, tick, oilTick, opCreate, opBuyRes, opCraft, opSell, opStock, parseQty, INDUSTRIES, pricesEmbed, mineEmbed },
 };
