@@ -293,9 +293,28 @@ function opSell(g, u, cid, pid, qtyText) {
     const lastSale = Number(co.lastOilSaleAt) || 0;
     if (Date.now() - lastSale < 5 * 60 * 1000) return { error: 'بيع النفط متاح مرة كل 5 دقائق لكل مصنع.' };
   }
-  const price = C.prod[`${co.sector}.${pid}`].price, total = price * qty;
-  if (gt.acct.balance + total > bank.api.MAX_BALANCE) return { error: 'ما نقدر نكمل البيع على هذا الحساب.' };
+  let price = C.prod[`${co.sector}.${pid}`].price;
   const costPart = slot.cost * (qty / slot.qty);
+  // أرباح العقارات والسيارات محددة كصافي ربح بعد ضريبة الدولة 25%.
+  // نحسب سعر البيع من تكلفة التصنيع الفعلية حتى لا تتضخم الأرباح بسبب سعر سوق عشوائي.
+  if (co.sector === 'estate' || co.sector === 'cars') {
+    const netPerUnit = co.sector === 'cars'
+      ? 10000 + Math.floor(Math.random() * 10001)
+      : pid === 'apartment'
+        ? 30000 + Math.floor(Math.random() * 20001)
+        : pid === 'villa'
+          ? 120000 + Math.floor(Math.random() * 80001)
+          : pid === 'mansion'
+            ? 80000 + Math.floor(Math.random() * 20001)
+            : null;
+    if (netPerUnit !== null) {
+      const netTarget = netPerUnit * qty;
+      const grossProfit = Math.ceil(netTarget / (1 - TAX_RATE));
+      price = Math.ceil((costPart + grossProfit) / qty);
+    }
+  }
+  const total = price * qty;
+  if (gt.acct.balance + total > bank.api.MAX_BALANCE) return { error: 'ما نقدر نكمل البيع على هذا الحساب.' };
   const pl = Math.round(total - costPart);
   slot.qty -= qty; slot.cost -= costPart;
   if (slot.qty <= 0) delete co.inv.prod[pid];
@@ -591,7 +610,7 @@ async function handleMenu(i) {
     }
     if (!options.length) return i.reply({ embeds: [errEmbed('ما عندك سيارات أو عقارات جاهزة للتسجيل كأصول. أنشئ شركة سيارات أو عقارات وصنّع منتجات أولاً.')], flags: EPH });
     resetMenu();
-    return i.reply({ embeds: [ccard(['# __Ownership Transfer__', '## __نقل الملكية__', LINE, 'اختر السيارة أو العقار الذي تريد عرضه للاعب آخر. بعد ذلك أدخل آيدي المستلم والسعر. سيصل للمستلم طلب خاص، ولا تنتقل الملكية إلا بعد موافقته وإتمام الدفع.', LINE].join('\n'))], components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('co_transfer_pick').setPlaceholder('اختر الأصل').addOptions(options.slice(0, 25)))], flags: EPH });
+    return i.reply({ embeds: [ccard(['# __Ownership Transfer__', '## __نقل الملكية__', LINE, 'اختر السيارة أو العقار الذي تريد عرضه للاعب آخر. أدخل اسم الهوية أو اسم الشخصية أو رقم الهوية أو الآيبان أو آيدي ديسكورد للمستلم مع السعر. سيصل للمستلم طلب خاص، ولا تنتقل الملكية إلا بعد موافقته وإتمام الدفع.', LINE].join('\n'))], components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('co_transfer_pick').setPlaceholder('اختر الأصل').addOptions(options.slice(0, 25)))], flags: EPH });
   }
   if (!mine.length) return err('ما عندك شركة إنتاج. اختر **إنشاء شركة** وسوِّ شركة عقارات أو نفط ومصافي أو سيارات أو اتصالات.');
   resetMenu();
@@ -644,22 +663,64 @@ async function handleTransferPick(i) {
   const selected = i.values[0];
   if (selected.startsWith('asset:')) {
     return i.showModal(textModal(`co_asset_transfer:${selected.slice(6)}`, 'إعادة نقل ملكية أصل', [
-      { id: 'buyer', label: 'آيدي اللاعب المستلم', max: 22, placeholder: 'ضع آيدي ديسكورد' },
+      { id: 'buyer', label: 'اسم الهوية/الشخصية أو رقم الهوية أو الآيبان أو آيدي', max: 80, placeholder: 'اسم الشخصية أو 6 أرقام هوية أو 4 أرقام آيبان' },
       { id: 'price', label: 'سعر الأصل بالريال', max: 14, placeholder: 'مثال: 150000' },
     ]));
   }
   const [cid, pid] = selected.split(':');
   return i.showModal(textModal(`co_transfer:${cid}:${pid}`, 'عرض نقل الملكية', [
-    { id: 'buyer', label: 'آيدي اللاعب المستلم', max: 22, placeholder: 'ضع آيدي ديسكورد' },
+    { id: 'buyer', label: 'اسم الهوية/الشخصية أو رقم الهوية أو الآيبان أو آيدي', max: 80, placeholder: 'اسم الشخصية أو 6 أرقام هوية أو 4 أرقام آيبان' },
     { id: 'price', label: 'سعر الأصل بالريال', max: 14, placeholder: 'مثال: 150000' },
   ]));
 }
 
+function resolveTransferBuyer(db, guildId, raw) {
+  const q = norm(raw).trim();
+  if (!q) return { error: 'اكتب اسم الهوية أو الشخصية أو رقم الهوية أو الآيبان أو آيدي ديسكورد.' };
+  const accounts = Object.values(db.bank?.accounts || {}).filter(a => a.guildId === guildId);
+  const ids = Object.entries(db.ids || {}).filter(([, r]) => r.guildId === guildId && r.status === 'accepted');
+  const chars = db.chars || {};
+  let userIds = [];
+  const mention = q.match(/^<@!?(\d{17,20})>$/);
+  if (mention || /^\d{17,20}$/.test(q)) {
+    const uid = mention ? mention[1] : q;
+    userIds = [uid];
+  } else if (/^\d{4}$/.test(q)) {
+    userIds = accounts.filter(a => String(a.iban) === q).map(a => a.userId);
+  } else if (/^\d{6}$/.test(q)) {
+    userIds = ids.filter(([, r]) => String(r.idNumber) === q).map(([key]) => key.split(':').slice(1).join(':'));
+  } else {
+    const exact = new Set();
+    for (const [key, r] of ids) {
+      const uid = key.split(':').slice(1).join(':');
+      const charName = chars[key]?.name || '';
+      if (norm(r.name || '') === q || norm(charName) === q) exact.add(uid);
+    }
+    userIds = [...exact];
+    if (!userIds.length && q.length >= 3) {
+      const partial = new Set();
+      for (const [key, r] of ids) {
+        const uid = key.split(':').slice(1).join(':');
+        const charName = chars[key]?.name || '';
+        if (norm(r.name || '').includes(q) || norm(charName).includes(q)) partial.add(uid);
+      }
+      userIds = [...partial];
+    }
+  }
+  userIds = [...new Set(userIds)].filter(uid => uid && uid !== '');
+  if (userIds.length === 1) return { userId: userIds[0] };
+  if (!userIds.length) return { error: 'ما لقيت مستلم. جرّب اسم الهوية أو الشخصية كاملًا أو رقم الهوية أو الآيبان.' };
+  return { error: `لقيت أكثر من لاعب (${userIds.length}). استخدم رقم الهوية أو الآيبان لتحديد المستلم بدقة.` };
+}
+
 async function createTransferOffer(i, client, cid, pid) {
   const g = i.guild.id, u = i.user.id;
-  const buyerId = normDigits(i.fields.getTextInputValue('buyer')).trim();
+  const buyerQuery = i.fields.getTextInputValue('buyer').trim();
   const price = Number(normDigits(i.fields.getTextInputValue('price')).replace(/[,،٬\s]/g, ''));
-  if (!/^\d{17,20}$/.test(buyerId) || buyerId === u) return i.editReply({ embeds: [errEmbed('آيدي المستلم غير صحيح أو لا يمكن أن يكون أنت.') ] });
+  const resolved = resolveTransferBuyer(load(), g, buyerQuery);
+  if (resolved.error) return i.editReply({ embeds: [errEmbed(resolved.error)] });
+  const buyerId = resolved.userId;
+  if (buyerId === u) return i.editReply({ embeds: [errEmbed('ما تقدر تنقل الأصل لنفسك.')] });
   if (!Number.isSafeInteger(price) || price < 1 || price > 1_000_000_000_000) return i.editReply({ embeds: [errEmbed('اكتب سعراً صحيحاً أكبر من صفر.') ] });
   const db = load(), C = cdb(db), co = C.companies[cid];
   const gt = gate(db, g, u);
@@ -681,9 +742,12 @@ async function createTransferOffer(i, client, cid, pid) {
 
 async function createAssetTransferOffer(i, client, assetId) {
   const g = i.guild.id, u = i.user.id;
-  const buyerId = normDigits(i.fields.getTextInputValue('buyer')).trim();
+  const buyerQuery = i.fields.getTextInputValue('buyer').trim();
   const price = Number(normDigits(i.fields.getTextInputValue('price')).replace(/[,،٬\s]/g, ''));
-  if (!/^\d{17,20}$/.test(buyerId) || buyerId === u) return i.editReply({ embeds: [errEmbed('آيدي المستلم غير صحيح أو لا يمكن أن يكون أنت.')] });
+  const resolved = resolveTransferBuyer(load(), g, buyerQuery);
+  if (resolved.error) return i.editReply({ embeds: [errEmbed(resolved.error)] });
+  const buyerId = resolved.userId;
+  if (buyerId === u) return i.editReply({ embeds: [errEmbed('ما تقدر تنقل الأصل لنفسك.')] });
   if (!Number.isSafeInteger(price) || price < 1 || price > 1_000_000_000_000) return i.editReply({ embeds: [errEmbed('اكتب سعراً صحيحاً أكبر من صفر.')] });
   const db = load(), C = cdb(db), asset = C.assets[assetId];
   const gt = gate(db, g, u);
