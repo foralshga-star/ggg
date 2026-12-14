@@ -48,11 +48,18 @@ const INDUSTRIES = {
   cars: {
     name: 'سيارات',
     resources: [{ id: 'steel', name: 'حديد السيارات' }, { id: 'parts', name: 'قطع ميكانيكية' }, { id: 'electronics', name: 'أنظمة إلكترونية' }],
+    // كتالوج موديلات فعلية؛ يختار اللاعب الموديل عند التصنيع والبيع ونقل الملكية.
     products: [
-      { id: 'economy', name: 'سيارة اقتصادية', need: 120, base: 85000 },
-      { id: 'sport', name: 'سيارة رياضية', need: 280, base: 260000 },
-      { id: 'luxury', name: 'سيارة فاخرة', need: 520, base: 620000 },
-      { id: 'supercar', name: 'سيارة خارقة', need: 900, base: 1250000 },
+      { id: 'kia_k4', name: 'Kia K4', need: 140, base: 95000 },
+      { id: 'kia_k5', name: 'Kia K5', need: 190, base: 125000 },
+      { id: 'kia_k8', name: 'Kia K8', need: 300, base: 185000 },
+      { id: 'kia_k9', name: 'Kia K9', need: 430, base: 285000 },
+      { id: 'toyota_corolla', name: 'Toyota Corolla', need: 155, base: 98000 },
+      { id: 'toyota_camry', name: 'Toyota Camry', need: 220, base: 125000 },
+      { id: 'toyota_land_cruiser', name: 'Toyota Land Cruiser', need: 520, base: 310000 },
+      { id: 'hyundai_elantra', name: 'Hyundai Elantra', need: 150, base: 93000 },
+      { id: 'hyundai_sonata', name: 'Hyundai Sonata', need: 225, base: 128000 },
+      { id: 'nissan_patrol', name: 'Nissan Patrol', need: 540, base: 320000 },
     ],
     profile: { up: 0.58, upMin: 0.015, upMax: 0.11, downMin: 0.01, downMax: 0.07, lo: 0.65, hi: 4.5 },
   },
@@ -688,7 +695,7 @@ async function handleModal(i, client) {
   return blog(i.guild, 'شركات | بيع منتجات', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name}`, inline: true }, { name: 'المنتج', value: `${fmt(r.qty)} ${r.p.name}`, inline: true }, { name: 'الإجمالي', value: money(r.total), inline: true }]);
 }
 
-async function handle(i) {
+async function handle(i, client) {
   if (i.isChatInputCommand()) return handleCommand(i);
   if (i.isStringSelectMenu() && i.customId === 'co_menu') { await handleMenu(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'co_newtype') { await handleNewType(i); return true; }
