@@ -4,11 +4,9 @@ const {
   AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags,
 } = require('discord.js');
 const { load, save, banner } = require('./store');
-const sharp = require('sharp');
-const fs = require('fs');
-const path = require('path');
 const bank = require('./bank');
 const trading = require('./trading');
+const { renderDeed } = require('./deed');
 const { gate, liteGate, pushTx, genRef, blog, errEmbed, money, fmt, LINE, normAr, normDigits, addTax, TAX_RATE } = bank.api;
 
 /* ===================== الإعدادات ===================== */
@@ -18,6 +16,7 @@ const FOOTER = { text: 'DRF SYSTEM | Drift Time Companies' };
 const EPH = MessageFlags.Ephemeral;
 const TICK_MS = 30 * 1000;        // كل كم ثانية تتحرك الأسعار
 const OIL_ORDER_MIN_MS = 20 * 60 * 1000; // مهلة احتياطية بين محاولات التصدير
+const OIL_ORDER_COOLDOWN_MS = 60 * 60 * 1000; // مدة الانتظار بعد قبول/رفض طلب تصدير قبل ما يجي طلب جديد (غيّر 60 لعدد الدقايق)
 const OIL_PRODUCTION_MS = 5 * 60 * 1000; // إنتاج 100 برميل جاهز كل خمس دقائق
 const OIL_BARRELS_PER_BATCH = 100; // عدد البراميل الجاهزة في كل دفعة
 const OIL_FACTORY_PRICE = 500000; // سعر شراء مصنع النفط
@@ -101,42 +100,6 @@ const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 const rnd = (a, b) => a + Math.random() * (b - a);
 const signed = n => (n > 0 ? `+${fmt(n)}` : n < 0 ? `-${fmt(-n)}` : '0');
 const pctText = (a, b) => (b ? `${a >= 0 ? '+' : '-'}${Math.abs((a / b) * 100).toFixed(1)}%` : '0.0%');
-
-
-// إنشاء شهادة ملكية PNG فريدة لكل سيارة أو عقار يتم شراؤه/نقل ملكيته.
-function xmlSafe(value) {
-  return String(value ?? '—').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch]));
-}
-async function ownershipCertificate(asset, offer, ref) {
-  const fontPath = path.join(__dirname, 'fonts', 'DejaVuSans.ttf');
-  const boldPath = path.join(__dirname, 'fonts', 'DejaVuSans-Bold.ttf');
-  const font = fs.existsSync(fontPath) ? fs.readFileSync(fontPath).toString('base64') : '';
-  const bold = fs.existsSync(boldPath) ? fs.readFileSync(boldPath).toString('base64') : font;
-  const date = new Date(asset.acquiredAt || Date.now()).toLocaleString('ar-SA', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Riyadh' });
-  const kind = asset.kind || (offer.sector === 'cars' ? 'سيارة' : 'عقار');
-  const data = [
-    ['نوع الأصل', kind], ['اسم الأصل', asset.name || offer.name],
-    ['المالك الجديد', offer.buyerName || `ID ${offer.buyer}`], ['المالك السابق', offer.sellerName || `ID ${offer.seller}`],
-    ['قيمة الشراء', `${fmt(offer.price)} ريال دريفت تايم`], ['تاريخ الإصدار', date],
-    ['رقم الإثبات', asset.id || `A${offer.id}`], ['رقم العملية', ref],
-  ];
-  const rows = data.map(([label, value], idx) => {
-    const y = 330 + idx * 48;
-    return `<text x="1040" y="${y}" class="label" text-anchor="end">${xmlSafe(label)}</text><text x="160" y="${y}" class="value" text-anchor="start">${xmlSafe(value)}</text><path d="M160 ${y+17} H1040" stroke="#3c3c3c" stroke-width="1"/>`;
-  }).join('');
-  const svg = `<svg width="1200" height="900" viewBox="0 0 1200 900" xmlns="http://www.w3.org/2000/svg">
-  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#111"/><stop offset="1" stop-color="#343434"/></linearGradient><linearGradient id="silver"><stop stop-color="#777"/><stop offset=".5" stop-color="#eee"/><stop offset="1" stop-color="#888"/></linearGradient></defs>
-  <style>@font-face{font-family:dt;src:url(data:font/ttf;base64,${font})}@font-face{font-family:dtb;src:url(data:font/ttf;base64,${bold})}.title{font-family:dtb;font-size:48px;fill:#f4f4f4}.sub{font-family:dt;font-size:24px;fill:#bdbdbd}.label{font-family:dtb;font-size:22px;fill:#aaa}.value{font-family:dt;font-size:21px;fill:#f5f5f5}</style>
-  <rect width="1200" height="900" rx="28" fill="url(#bg)"/><rect x="24" y="24" width="1152" height="852" rx="22" fill="none" stroke="url(#silver)" stroke-width="5"/><rect x="44" y="44" width="1112" height="812" rx="16" fill="none" stroke="#666" stroke-width="1.5"/>
-  <path d="M80 205 H1120" stroke="url(#silver)" stroke-width="3"/><path d="M80 760 H1120" stroke="#777" stroke-width="2"/>
-  <text x="600" y="115" class="title" text-anchor="middle">DRIFT TIME</text><text x="600" y="165" class="sub" text-anchor="middle">دولة دريفت تايم · سجل الملكية الرسمي</text>
-  <text x="600" y="260" class="title" text-anchor="middle" style="font-size:38px">شهادة إثبات ملكية</text><text x="600" y="300" class="sub" text-anchor="middle">OWNERSHIP CERTIFICATE</text>
-  ${rows}
-  <text x="600" y="810" class="sub" text-anchor="middle">وثيقة إلكترونية صادرة من نظام DRF SYSTEM</text>
-  <text x="600" y="840" class="sub" text-anchor="middle" style="font-size:16px">DRIFT TIME GOVERNMENT · PROPERTY &amp; VEHICLE REGISTRY</text>
-  </svg>`;
-  return sharp(Buffer.from(svg)).png().toBuffer();
-}
 
 function cdb(db) {
   db.cos ||= {};
@@ -572,9 +535,8 @@ async function handleOilExport(i) {
   if (!co || co.owner !== i.user.id) return i.reply({ embeds: [errEmbed('الشركة لم تعد مملوكة لك.')], flags: EPH });
   if (co.factory?.paid !== true) return i.reply({ embeds: [errEmbed(`مصنع النفط غير مفعّل؛ يلزم إثبات دفع ${money(OIL_FACTORY_PRICE)}.`)], flags: EPH });
   if (action === 'co_oil_skip') {
-    order.status = 'rejected'; order.closedAt = Date.now(); co.factory.nextOrderAt = Date.now(); save(db);
+    order.status = 'rejected'; order.closedAt = Date.now(); co.factory.nextOrderAt = Date.now() + OIL_ORDER_COOLDOWN_MS; save(db);
     const result = await i.update({ embeds: [ccard(['# __Order Rejected__', '## __تم رفض طلب التصدير__', LINE, `تم رفض طلب الدولة **${order.country || 'غير محددة'}**، ولم يتغير مخزون المصنع.`, `الكمية التي بقيت في المخزون: **${fmt(order.qty)} برميل**`, LINE].join('\n'))], components: [] });
-    oilTick(i.client).catch(e => console.error('طلب تصدير النفط التالي:', e));
     return result;
   }
   const gt = gate(db, order.guildId, order.owner);
@@ -594,7 +556,7 @@ async function handleOilExport(i) {
   const ref = genRef(); pushTx(gt.acct, { type: 'oil_export', amount: total, ref, note: `تصدير ${fmt(order.qty)} برميل إلى ${order.country || 'دولة'}` });
   co.sold = (co.sold || 0) + order.qty; co.revenue = (co.revenue || 0) + total; co.profit = (co.profit || 0) + (total - exportCost - tax);
   order.status = 'shipped'; order.closedAt = Date.now(); order.ref = ref; order.finalPrice = price; order.tax = tax;
-  co.factory.nextOrderAt = Date.now();
+  co.factory.nextOrderAt = Date.now() + OIL_ORDER_COOLDOWN_MS;
   save(db);
   const result = await i.update({ embeds: [ccard(['# __Oil Export Completed__', '## __تم التصدير بنجاح__', LINE,
     `الدولة: **${order.country || 'غير محددة'}**`, `الكمية: **${fmt(order.qty)} برميل**`,
@@ -602,7 +564,6 @@ async function handleOilExport(i) {
     `صافي الربح: **${money(profitPerBarrel * order.qty)}** (${money(profitPerBarrel)} لكل برميل)`,
     `رصيدك البنكي: **${money(gt.acct.balance)}**`, `رقم العملية: \`${ref}\``,
     `تكلفة الإنتاج: ${money(exportCost)}. صافي الربح حسب سعر السوق: ${money(profitPerBarrel * order.qty)}.`, LINE].join('\n'))], components: [] });
-  oilTick(i.client).catch(e => console.error('طلب تصدير النفط التالي:', e));
   return result;
 }
 
@@ -811,7 +772,7 @@ async function handleMenu(i) {
     resetMenu();
     const owned = Object.values(C.assets).filter(a => a.guildId === g && a.owner === u && !a.transferred);
     const fields = owned.slice(0, 25).map(a => ({ name: `${a.name} · ${a.kind}`, value: `رقم الأصل: \`${a.id}\`\nالقيمة المسجلة: **${money(a.value)}**`, inline: true }));
-    return i.reply({ embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, owned.length ? `عدد أصولك: **${owned.length}**` : 'ما عندك أصول مسجلة. تقدر تشتري سيارة/عقار من عروض نقل الملكية.', LINE].join('\n'), fields)], flags: EPH });
+    return i.reply({ embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, owned.length ? `عدد أصولك: **${owned.length}**\nاضغط الزر تحت وتوصلك **وثيقة إثبات ملكية** لكل سيارة وعقار بالخاص.` : 'ما عندك أصول مسجلة. تقدر تشتري سيارة/عقار من عروض نقل الملكية.', LINE].join('\n'), fields)], components: owned.length ? [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('co_deeds').setLabel('إصدار وثائق الملكية').setEmoji('📜').setStyle(ButtonStyle.Secondary))] : [], flags: EPH });
   }
 
   const gt = gate(db, g, u);
@@ -958,6 +919,38 @@ async function createAssetTransferOffer(i, client, assetId) {
   return i.editReply({ embeds: [ccard(['# __Offer Sent__', '## __تم إرسال عرض إعادة نقل الملكية__', LINE, `أرسلنا عرض **${asset.name}** إلى <@${buyerId}> بسعر **${money(price)}**.`, `رقم العرض: \`${offerId}\``].join('\n'))] });
 }
 
+
+// ===== وثيقة إثبات الملكية (صورة رصاصي وأسود تنرسل بالخاص) =====
+async function buildDeedPng(db, asset) {
+  const g = asset.guildId;
+  const ownerId = db.ids?.[`${g}:${asset.owner}`], sellerId = asset.seller ? db.ids?.[`${g}:${asset.seller}`] : null;
+  return renderDeed({
+    kind: asset.kind, name: asset.name, assetId: asset.id,
+    owner: ownerId?.name, ownerIdNumber: ownerId?.idNumber,
+    seller: sellerId?.name || '',
+    value: asset.value, ref: asset.transferRef, issuedAt: asset.acquiredAt,
+  });
+}
+async function sendDeed(user, db, asset, text) {
+  const png = await buildDeedPng(db, asset);
+  const file = new AttachmentBuilder(png, { name: `deed-${asset.id}.png` });
+  await user.send({ content: text || `📜 **وثيقة إثبات ملكية** — ${asset.name}`, files: [file] });
+  return file;
+}
+
+async function handleDeeds(i) {
+  const db = load(), C = cdb(db), g = i.guild.id, u = i.user.id;
+  const owned = Object.values(C.assets).filter(a => a.guildId === g && a.owner === u && !a.transferred);
+  if (!owned.length) return i.reply({ content: 'ما عندك سيارات أو عقارات مسجلة عشان أصدر لها وثائق.', flags: EPH });
+  await i.deferReply({ flags: EPH });
+  let ok = 0;
+  for (const a of owned.slice(0, 10)) {
+    try { await sendDeed(i.user, db, a); ok++; } catch (e) { if (ok === 0) break; }
+  }
+  if (!ok) return i.editReply({ content: 'ما قدرت أرسل لك الوثائق بالخاص. افتح الرسائل الخاصة من إعدادات الخصوصية للسيرفر وجرّب مرة ثانية.' });
+  return i.editReply({ content: `تم إرسال **${ok}** وثيقة ملكية إلى الخاص.${owned.length > 10 ? ' (أول 10 أصول فقط)' : ''}` });
+}
+
 async function handleTransferButton(i) {
   const [action, offerId] = i.customId.split(':');
   const db = load(), C = cdb(db), offer = C.transfers[offerId];
@@ -997,23 +990,11 @@ async function handleTransferButton(i) {
   assetRecord.acquiredAt = new Date().toISOString(); assetRecord.transferRef = ref;
   offer.status = 'accepted'; offer.closedAt = Date.now(); offer.assetId = assetId;
   save(db);
-  await i.update({ content: `تم قبول العرض وإتمام الدفع. أصبحت ملكية **${offer.name}** باسمك. أرسلنا شهادة الملكية إلى الخاص. رقم العملية: ${ref}`, embeds: [], components: [] });
+  await i.update({ content: `تم قبول العرض وإتمام الدفع. أصبحت ملكية **${offer.name}** باسمك. رقم العملية: ${ref}`, embeds: [], components: [] });
   try {
-    const buyer = await i.client.users.fetch(offer.buyer);
-    offer.buyerName = buyer.globalName || buyer.username || `ID ${offer.buyer}`;
-    try { const sellerUser = await i.client.users.fetch(offer.seller); offer.sellerName = sellerUser.globalName || sellerUser.username || `ID ${offer.seller}`; } catch {}
-    const certificate = await ownershipCertificate(assetRecord, offer, ref);
-    const attachment = new AttachmentBuilder(certificate, { name: `DriftTime-${assetRecord.id || offer.id}-certificate.png` });
-    await buyer.send({ content: `**دولة دريفت تايم | شهادة إثبات ملكية**\nتم تسجيل ${assetRecord.kind} **${assetRecord.name}** باسمك. احتفظ بهذه الشهادة كإثبات للملكية.`, files: [attachment] });
+    await sendDeed(i.user, db, assetRecord, `📜 **مبروك! وثيقة إثبات ملكية ${assetRecord.kind}** — ${assetRecord.name}\nرقم العملية: ${ref}`);
   } catch (e) {
-    console.error('تعذر إرسال شهادة الملكية للخاص:', e.message);
-    try {
-      const certificate = await ownershipCertificate(assetRecord, offer, ref);
-      await i.followUp({ content: 'تعذر إرسال الشهادة إلى الخاص بسبب إعدادات الرسائل. هذه نسختك الخاصة من إثبات الملكية:', files: [new AttachmentBuilder(certificate, { name: `DriftTime-${assetRecord.id || offer.id}-certificate.png` })], flags: EPH });
-    } catch (fallbackError) {
-      console.error('تعذر إرسال الشهادة كرسالة خاصة مؤقتة:', fallbackError.message);
-      try { await i.followUp({ content: `تم تسجيل ملكية **${offer.name}** باسمك، لكن تعذر إرفاق صورة الشهادة. رقم العملية: ${ref}`, flags: EPH }); } catch {}
-    }
+    try { await i.followUp({ content: 'تمت الملكية، لكن ما قدرت أرسل لك الوثيقة بالخاص. افتح الرسائل الخاصة، وبعدها اضغط **أصولي** ثم **إصدار وثائق الملكية**.', flags: EPH }); } catch {}
   }
   try { const seller = await i.client.users.fetch(offer.seller); await seller.send(`تم بيع **${offer.name}** إلى <@${offer.buyer}> بمبلغ ${money(offer.price)}. رقم العملية: ${ref}`); } catch {}
 }
@@ -1079,7 +1060,8 @@ async function handle(i, client) {
   if (i.isStringSelectMenu() && i.customId === 'co_newtype') { await handleNewType(i); return true; }
   if (i.isStringSelectMenu() && i.customId.startsWith('co_pick:')) { await handlePick(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'co_transfer_pick') { await handleTransferPick(i); return true; }
-  if (i.isButton() && (i.customId.startsWith('co_transfer_accept:') || i.customId.startsWith('co_transfer_reject:'))) { await handleTransferButton(i); return true; }
+  if (i.isButton() && i.customId === 'co_deeds') { await handleDeeds(i); return true; }
+if (i.isButton() && (i.customId.startsWith('co_transfer_accept:') || i.customId.startsWith('co_transfer_reject:'))) { await handleTransferButton(i); return true; }
   if (i.isButton() && (i.customId.startsWith('co_oil_ship:') || i.customId.startsWith('co_oil_skip:'))) { await handleOilExport(i); return true; }
   if (i.isModalSubmit() && (i.customId === 'co_stock' || i.customId.startsWith('co_name:') || i.customId.startsWith('co_q:') || i.customId.startsWith('co_transfer:') || i.customId.startsWith('co_asset_transfer:'))) { await handleModal(i, client); return true; }
   return false;
