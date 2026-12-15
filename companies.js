@@ -771,8 +771,22 @@ async function handleMenu(i) {
   if (choice === 'assets') {
     resetMenu();
     const owned = Object.values(C.assets).filter(a => a.guildId === g && a.owner === u && !a.transferred);
-    const fields = owned.slice(0, 25).map(a => ({ name: `${a.name} · ${a.kind}`, value: `رقم الأصل: \`${a.id}\`\nالقيمة المسجلة: **${money(a.value)}**`, inline: true }));
-    return i.reply({ embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, owned.length ? `عدد أصولك: **${owned.length}**\nاضغط الزر تحت وتوصلك **وثيقة إثبات ملكية** لكل سيارة وعقار بالخاص.` : 'ما عندك أصول مسجلة. تقدر تشتري سيارة/عقار من عروض نقل الملكية.', LINE].join('\n'), fields)], components: owned.length ? [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('co_deeds').setLabel('إصدار وثائق الملكية').setEmoji('📜').setStyle(ButtonStyle.Secondary))] : [], flags: EPH });
+    if (!owned.length) return i.reply({ embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, 'ما عندك أصول مسجلة. تقدر تشتري سيارة/عقار من عروض نقل الملكية.', LINE].join('\n'), [])], flags: EPH });
+    await i.deferReply({ flags: EPH });
+    const shown = owned.slice(0, 10);
+    const files = [];
+    for (const a of shown) {
+      try { files.push(new AttachmentBuilder(await buildDeedPng(db, a), { name: `deed-${a.id}.png` })); }
+      catch (e) { console.error('[DRF DEED] فشل رسم وثيقة الأصل', a.id, e); }
+    }
+    const fields = shown.map(a => ({ name: `${a.name} · ${a.kind}`, value: `رقم الأصل: \`${a.id}\`\nالقيمة المسجلة: **${money(a.value)}**`, inline: true }));
+    const note = files.length < shown.length ? '\n⚠️ تعذر رسم بعض الوثائق، جرّب مرة ثانية.' : '';
+    const more = owned.length > shown.length ? `\n(نعرض أول ${shown.length} أصول من ${owned.length})` : '';
+    return i.editReply({
+      embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, `عدد أصولك: **${owned.length}**\nوثائق إثبات الملكية مرفقة تحت.${more}${note}`, LINE].join('\n'), fields)],
+      files,
+      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('co_deeds').setLabel('إرسال الوثائق للخاص').setEmoji('📩').setStyle(ButtonStyle.Secondary))],
+    });
   }
 
   const gt = gate(db, g, u);
@@ -945,7 +959,7 @@ async function handleDeeds(i) {
   await i.deferReply({ flags: EPH });
   let ok = 0;
   for (const a of owned.slice(0, 10)) {
-    try { await sendDeed(i.user, db, a); ok++; } catch (e) { if (ok === 0) break; }
+    try { await sendDeed(i.user, db, a); ok++; } catch (e) { console.error('[DRF DEED] فشل إرسال وثيقة للخاص:', e); if (ok === 0) break; }
   }
   if (!ok) return i.editReply({ content: 'ما قدرت أرسل لك الوثائق بالخاص. افتح الرسائل الخاصة من إعدادات الخصوصية للسيرفر وجرّب مرة ثانية.' });
   return i.editReply({ content: `تم إرسال **${ok}** وثيقة ملكية إلى الخاص.${owned.length > 10 ? ' (أول 10 أصول فقط)' : ''}` });
@@ -994,6 +1008,7 @@ async function handleTransferButton(i) {
   try {
     await sendDeed(i.user, db, assetRecord, `📜 **مبروك! وثيقة إثبات ملكية ${assetRecord.kind}** — ${assetRecord.name}\nرقم العملية: ${ref}`);
   } catch (e) {
+    console.error('[DRF DEED] فشل إرسال وثيقة الشراء:', e);
     try { await i.followUp({ content: 'تمت الملكية، لكن ما قدرت أرسل لك الوثيقة بالخاص. افتح الرسائل الخاصة، وبعدها اضغط **أصولي** ثم **إصدار وثائق الملكية**.', flags: EPH }); } catch {}
   }
   try { const seller = await i.client.users.fetch(offer.seller); await seller.send(`تم بيع **${offer.name}** إلى <@${offer.buyer}> بمبلغ ${money(offer.price)}. رقم العملية: ${ref}`); } catch {}
@@ -1061,7 +1076,7 @@ async function handle(i, client) {
   if (i.isStringSelectMenu() && i.customId.startsWith('co_pick:')) { await handlePick(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'co_transfer_pick') { await handleTransferPick(i); return true; }
   if (i.isButton() && i.customId === 'co_deeds') { await handleDeeds(i); return true; }
-if (i.isButton() && (i.customId.startsWith('co_transfer_accept:') || i.customId.startsWith('co_transfer_reject:'))) { await handleTransferButton(i); return true; }
+  if (i.isButton() && (i.customId.startsWith('co_transfer_accept:') || i.customId.startsWith('co_transfer_reject:'))) { await handleTransferButton(i); return true; }
   if (i.isButton() && (i.customId.startsWith('co_oil_ship:') || i.customId.startsWith('co_oil_skip:'))) { await handleOilExport(i); return true; }
   if (i.isModalSubmit() && (i.customId === 'co_stock' || i.customId.startsWith('co_name:') || i.customId.startsWith('co_q:') || i.customId.startsWith('co_transfer:') || i.customId.startsWith('co_asset_transfer:'))) { await handleModal(i, client); return true; }
   return false;
