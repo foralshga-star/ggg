@@ -21,18 +21,17 @@ const EPH = MessageFlags.Ephemeral;
 
 const INVESTOR_FEE = 50000;   // رسوم الدولة لتصير مستثمر (وأقل رصيد مطلوب)
 const MIN_INVEST = 1000;      // أقل مبلغ للاستثمار الواحد
-const MAX_INVEST = 25000;     // سقف الاستثمار الواحد
-const MAX_ACTIVE = 2;         // أقصى عدد استثمارات شغالة للشخص
+const MAX_ACTIVE = 5;         // أقصى عدد استثمارات شغالة للشخص
 const SETTLE_MS = 30 * 1000;  // كل كم ثانية يفحص البوت الاستثمارات المنتهية
 
 // أنواع الاستثمار: البوت يقرأ كلام العميل ويربطه بنوع (خطورة وعائد ومدة مختلفة)
 const CATS = [
-  { id: 'estate', name: 'عقارات', kw: ['عقار', 'ارض', 'اراضي', '=بيت', 'بيوت', 'فلة', 'فيلا', 'شقة', 'شقق', 'مبنى', 'عمارة', 'estate', 'villa'], risk: 'منخفضة', win: 0.42, min: -0.08, max: 0.06, mins: 30 },
-  { id: 'gold', name: 'ذهب ومعادن', kw: ['ذهب', 'فضة', 'سبائك', 'معادن', 'gold', 'silver'], risk: 'منخفضة', win: 0.42, min: -0.08, max: 0.06, mins: 30 },
-  { id: 'cars', name: 'سيارات وسباقات', kw: ['سيارة', 'سيارات', 'سباق', 'سباقات', 'تعديل', 'معرض', 'درفت', 'car', 'drift'], risk: 'متوسطة', win: 0.40, min: -0.15, max: 0.10, mins: 45 },
-  { id: 'business', name: 'مشاريع وتجارة', kw: ['مشروع', 'مشاريع', 'تجارة', 'مطعم', 'كافيه', 'قهوة', 'محل', 'متجر', 'مصنع', 'شركة', 'business', 'shop'], risk: 'متوسطة', win: 0.40, min: -0.15, max: 0.10, mins: 45 },
-  { id: 'crypto', name: 'عملات وفوركس', kw: ['عملات', 'عمله', 'كريبتو', 'بيتكوين', 'فوركس', 'crypto', 'bitcoin', 'forex'], risk: 'عالية', win: 0.35, min: -0.30, max: 0.18, mins: 60 },
-  { id: 'general', name: 'استثمار عام', kw: [], risk: 'متوسطة', win: 0.40, min: -0.15, max: 0.10, mins: 45 },
+  { id: 'estate', name: 'عقارات', kw: ['عقار', 'ارض', 'اراضي', '=بيت', 'بيوت', 'فلة', 'فيلا', 'شقة', 'شقق', 'مبنى', 'عمارة', 'estate', 'villa'], risk: 'منخفضة', win: 0.64, min: -0.08, max: 0.18, mins: 10 },
+  { id: 'gold', name: 'ذهب ومعادن', kw: ['ذهب', 'فضة', 'سبائك', 'معادن', 'gold', 'silver'], risk: 'منخفضة', win: 0.62, min: -0.06, max: 0.12, mins: 10 },
+  { id: 'cars', name: 'سيارات وسباقات', kw: ['سيارة', 'سيارات', 'سباق', 'سباقات', 'تعديل', 'معرض', 'درفت', 'car', 'drift'], risk: 'متوسطة', win: 0.54, min: -0.22, max: 0.35, mins: 15 },
+  { id: 'business', name: 'مشاريع وتجارة', kw: ['مشروع', 'مشاريع', 'تجارة', 'مطعم', 'كافيه', 'قهوة', 'محل', 'متجر', 'مصنع', 'شركة', 'business', 'shop'], risk: 'متوسطة', win: 0.53, min: -0.25, max: 0.40, mins: 20 },
+  { id: 'crypto', name: 'عملات وفوركس', kw: ['عملات', 'عمله', 'كريبتو', 'بيتكوين', 'فوركس', 'crypto', 'bitcoin', 'forex'], risk: 'عالية', win: 0.46, min: -0.60, max: 1.00, mins: 30 },
+  { id: 'general', name: 'استثمار عام', kw: [], risk: 'متوسطة', win: 0.52, min: -0.25, max: 0.40, mins: 15 },
 ];
 
 /* ===================== الأوامر ===================== */
@@ -90,7 +89,7 @@ function opInvest(g, u, what, amountText) {
   if (!I.investors[k(g, u)]) return { error: 'الاستثمار **للمستثمرين فقط**. اختر **صير مستثمر** أول.' };
   what = String(what || '').trim();
   if (what.length < 2) return { error: 'اكتب وش بتستثمر فيه (مثال: عقارات، ذهب، مطعم).' };
-  const am = bank.api.parseAmount(amountText, Math.min(gt.acct.balance, MAX_INVEST), `الحد الأقصى للاستثمار الواحد **${money(MAX_INVEST)}**.`);
+  const am = bank.api.parseAmount(amountText, gt.acct.balance, 'ما تقدر تستثمر أكثر من رصيدك البنكي.');
   if (am.error) return am;
   if (am.value < MIN_INVEST) return { error: `أقل مبلغ للاستثمار **${money(MIN_INVEST)}**.` };
   const active = Object.values(I.items).filter(x => x.userId === u && x.guildId === g && x.status === 'active');
@@ -114,7 +113,7 @@ function opInvest(g, u, what, amountText) {
 function outcome(item) {
   const c = CATS.find(x => x.id === item.cat) || CATS[CATS.length - 1];
   const win = Math.random() < c.win;
-  const f = 0.50 + 0.50 * Math.random();
+  const f = 0.15 + 0.85 * Math.random();
   let delta = Math.round(item.amount * (win ? c.max : c.min) * f);
   if (delta === 0) delta = win ? 1 : -1;
   return delta;
@@ -209,8 +208,8 @@ function panelEmbed(hasBanner) {
     '',
     `> ◆ **صير مستثمر**: رسوم ${fmt(INVESTOR_FEE)} للدولة تنخصم من رصيدك`,
     '> ◆ **رؤية استثماراتي**: أسهمك وتداولك واستثماراتك والضرائب',
-    '> ◆ **استثمار فلوسي**: اكتب المجال والمبلغ، والنتيجة ربح أو خسارة بعد 30 إلى 60 دقيقة، مع حد أقصى 25,000 ريال للعملية',
-    '> ◆ **إضافة شركة تداول**: تضيف شركتك لسوق الأسهم بسعر تحدده؛ ارتفاع السهم يرفع قيمة المحفظة فقط ولا يضيف رصيدًا نقديًا تلقائيًا',
+    '> ◆ **استثمار فلوسي**: اكتب وش بتستثمر فيه والمبلغ، والنتيجة ربح أو خسارة خلال **10 إلى 30 دقيقة**',
+    '> ◆ **إضافة شركة تداول**: تضيف شركتك لسوق الأسهم بسعر تحدده، وكل ما أحد يشتري من أسهمها ينزل لك **75%** من قيمة شرائه في حسابك',
     `> ◆ **دفع ضرائب الدولة**: ${TAX_RATE * 100}% من كل ربح`,
     LINE,
     `__كل ربح عليه ضريبة ${TAX_RATE * 100}% للدولة. إذا ما دفعتها خلال يوم تتجمد حساباتك وخدماتك لين تدفعها__`,
@@ -424,7 +423,7 @@ async function handleModal(i) {
     await i.editReply({
       embeds: [icard(['# __Company Listed__', '## __تمت إضافة شركتك لسوق الأسهم__', LINE,
         `تمت إضافة **${r.co.ar}** (${r.co.sym}) لسوق الأسهم، وصارت تظهر في لوحة التداول وأي أحد يقدر يشتري أسهمها.`,
-        'ارتفاع سعر السهم يرفع قيمة محفظتك فقط ولا يضيف أموالًا نقدية تلقائيًا.', LINE].join('\n'),
+        'كل ما أحد اشترى أسهم شركتك ينزل لحسابك **75%** من قيمة الشراء (مع ضريبة الدولة 25% على الإيراد).', LINE].join('\n'),
       [{ name: 'الشركة', value: `${r.co.sym} | ${r.co.ar}`, inline: true }, { name: 'سعر البداية', value: money(r.price), inline: true }])],
     });
     return blog(i.guild, 'تداول | شركة جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${gt.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.sym} | ${r.co.ar}`, inline: true }, { name: 'سعر البداية', value: money(r.price), inline: true }]);

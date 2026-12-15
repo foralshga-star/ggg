@@ -19,8 +19,8 @@ const MAX_LOAN = 100000;         // أقصى مبلغ قرض
 const MAX_ADMIN = 1e9;           // أقصى مبلغ إضافة/إزالة من الإدارة
 const MAX_BALANCE = 1e13;        // سقف أمان للرصيد
 const STATEMENT_DAYS = 30;       // مدة كشف الحساب
-const TX_KEEP = 1000;            // عدد العمليات المالية المحفوظة لكل حساب
-const GIFT = 1000;              // هدية افتتاح حساب واحدة لكل شخصية؛ يمنع تكرار المطالبة بها
+const TX_KEEP = 200;             // عدد العمليات المحفوظة لكل حساب
+const GIFT = 200;                // هدية الدولة عند فتح حساب بنكي
 
 const TX_LABEL = {
   transfer_out: 'تحويل صادر', transfer_in: 'تحويل وارد', deposit: 'إيداع', withdraw: 'سحب',
@@ -68,7 +68,7 @@ const normAr = s => String(s).replace(/[\u064B-\u065F\u0640]/g, '').replace(/[أ
 
 function bankDb(db) {
   db.bank ||= {};
-  db.bank.accounts ||= {}; db.bank.settings ||= {}; db.bank.loans ||= {}; db.bank.seq ||= 0; db.bank.accountClaims ||= {};
+  db.bank.accounts ||= {}; db.bank.settings ||= {}; db.bank.loans ||= {}; db.bank.seq ||= 0;
   return db.bank;
 }
 
@@ -102,13 +102,13 @@ function menuRow() {
   return new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder().setCustomId('bk_menu').setPlaceholder('اختر الخدمة المصرفية من القائمة')
       .addOptions(
-        { label: 'طلب قرض', value: 'loan', description: `قرض حتى ${fmt(MAX_LOAN)} ريال دريفت تايمي` },
         { label: 'رصيدي (حسابي البنكي)', value: 'balance', description: 'عرض رصيدك البنكي ورقم الايبان' },
         { label: 'تحويل', value: 'transfer', description: `تحويل لحساب آخر (الحد الأقصى ${fmt(MAX_TRANSFER)})` },
         { label: 'رصيدي كاش', value: 'cash', description: 'شوف كم معك كاش وكم سحبت' },
         { label: 'إيداع', value: 'deposit', description: 'إيداع فلوس من الكاش إلى البنك' },
         { label: 'سحب', value: 'withdraw', description: 'سحب فلوس من البنك إلى الكاش' },
         { label: 'كشف حسابي', value: 'statement', description: `آخر ${STATEMENT_DAYS} يوم من عملياتك` },
+        { label: 'طلب قرض', value: 'loan', description: `قرض حتى ${fmt(MAX_LOAN)} ريال دريفت تايمي` },
       ),
   );
 }
@@ -145,7 +145,7 @@ function createPanelEmbed(hasBanner) {
     'بياناتك تنأخذ **تلقائياً من هويتك**، وبيصدر لك **رقم ايبان** خاص فيك.',
     '',
     '> ◆ لازم تكون عندك **هوية** مقبولة',
-    '> ◆ لا توجد هدية نقدية عند فتح الحساب',
+    `> ◆ **هدية من الدولة** ${GIFT} ريال دريفت تايمي عند فتح الحساب`,
     '> ◆ حساب واحد فقط لكل عميل',
     LINE,
     '__اضغط الزر بالأسفل لإنشاء حسابك__',
@@ -341,15 +341,12 @@ function opCreate(g, u) {
   const gt = gate(db, g, u, { needAccount: false });
   if (gt.error) return gt;
   if (gt.acct) return { error: `عندك حساب بنكي بالفعل، رقم الايبان: \`${gt.acct.iban}\`.` };
-  const claimKey = k(g, u);
-  const initialGift = gt.b.accountClaims[claimKey] ? 0 : GIFT;
-  gt.b.accountClaims[claimKey] = true;
   const acct = {
-    userId: u, guildId: g, iban: genIban(gt.b), balance: initialGift, cash: 0,
+    userId: u, guildId: g, iban: genIban(gt.b), balance: GIFT, cash: 0,
     totalWithdrawn: 0, totalDeposited: 0, createdAt: new Date().toISOString(), tx: [],
   };
   gt.b.accounts[k(g, u)] = acct;
-  if (initialGift > 0) pushTx(acct, { type: 'gift', amount: initialGift, ref: genRef(), note: 'هدية من الدولة' });
+  pushTx(acct, { type: 'gift', amount: GIFT, ref: genRef(), note: 'هدية من الدولة' });
   save(db);
   return { acct, idr: gt.idr };
 }
@@ -402,8 +399,8 @@ function opLoanRequest(g, u, data) {
   if (gt.error) return gt;
   const st = gt.b.settings[g];
   if (!st?.loanChannel) return { error: 'لسه ما انحدد روم طلبات القروض. كلم الإدارة.' };
-  const existing = Object.values(gt.b.loans).find(l => l.guildId === g && l.userId === u && (l.status === 'pending' || (l.status === 'accepted' && !l.paidAt && loanRemaining(l) > 0)));
-  if (existing) return { error: existing.status === 'pending' ? `عندك طلب قرض **قيد المراجعة** (رقم ${existing.id}). انتظر رد الإدارة.` : `عندك قرض قائم رقم **${existing.id}**. سدده بالكامل قبل طلب قرض جديد.` };
+  const pending = Object.values(gt.b.loans).find(l => l.guildId === g && l.userId === u && l.status === 'pending');
+  if (pending) return { error: `عندك طلب قرض **قيد المراجعة** (رقم ${pending.id}). انتظر رد الإدارة.` };
   const id = String(++gt.b.seq);
   const loan = { id, guildId: g, userId: u, name: gt.idr.name, amount: data.amount, reason: data.reason, job: data.job, duration: data.duration, durationText: data.durationText, status: 'pending', at: new Date().toISOString() };
   gt.b.loans[id] = loan;
@@ -423,8 +420,6 @@ function opLoanDecide(g, loanId, accept, reviewerId) {
     if (!idr || idr.status !== 'accepted') return { error: 'العميل ما عنده هوية صالحة حالياً. ارفض الطلب.' };
     if (acct.frozen) return { error: 'حساب العميل **موقوف** حالياً. افتح خدماته أول أو ارفض الطلب.' };
     if (suspension(b, acct)) return { error: 'خدمات العميل **موقوفة** (قرض متأخر أو ضرائب). ارفض الطلب أو انتظر سداده.' };
-    const existing = Object.values(b.loans).find(l => l.guildId === g && l.userId === loan.userId && l.id !== loan.id && (l.status === 'pending' || (l.status === 'accepted' && !l.paidAt && loanRemaining(l) > 0)));
-    if (existing) return { error: 'لا يمكن قبول قرض جديد قبل إغلاق الطلب أو القرض السابق.' };
     if (acct.balance + loan.amount > MAX_BALANCE) return { error: 'ما نقدر نودع هذا المبلغ.' };
     acct.balance += loan.amount;
     pushTx(acct, { type: 'loan_in', amount: loan.amount, ref: `L${loan.id}` });
@@ -546,7 +541,7 @@ function createdEmbed(acct, idr) {
     'تم إنشاء حسابك البنكي في **بنك دريفت تايم المركزي** بنجاح، ونرحب بكم بين عملائنا الكرام.',
     '',
     `رقم الايبان الخاص بكم: \`${acct.iban}\``,
-    'تم إنشاء حسابكم البنكي بنجاح دون رصيد افتتاحي مجاني.',
+    `وصلتكم **هدية من الدولة** بمبلغ **${money(GIFT)}** وأُضيفت لرصيدكم.`,
     LINE,
     'نتشرف بخدمتكم دائماً.',
     '__إدارة بنك دريفت تايم المركزي__',
