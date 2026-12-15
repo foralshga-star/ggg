@@ -831,20 +831,7 @@ if (!process.env.TOKEN || !String(process.env.TOKEN).trim()) {
   process.exit(1);
 }
 
-// ===== تشخيص الاتصال (يمكن حذفه بعد ما يشتغل البوت) =====
-{
-  const t = String(process.env.TOKEN).trim();
-  console.log(`[DIAG] طول التوكن: ${t.length} | عدد الأجزاء: ${t.split('.').length} (المفروض 3) | فيه مسافات/علامات تنصيص: ${/\s|["']/.test(String(process.env.TOKEN))}`);
-  console.log(`[DIAG] Node: ${process.version}`);
-  fetch('https://discord.com/api/v10/gateway')
-    .then(r => console.log(`[DIAG] اتصال ديسكورد API: HTTP ${r.status}`))
-    .catch(e => console.error('[DIAG] ما قدر يوصل لديسكورد:', e.message));
-  fetch('https://discord.com/api/v10/users/@me', { headers: { Authorization: `Bot ${t}` } })
-    .then(r => console.log(`[DIAG] فحص التوكن: HTTP ${r.status} (200 = التوكن صحيح، 401 = التوكن غلط)`))
-    .catch(e => console.error('[DIAG] فشل فحص التوكن:', e.message));
-  setTimeout(() => { if (!client.isReady()) console.error('[DIAG] مرّت 45 ثانية والبوت ما اتصل بعد'); }, 45000);
-}
-console.log('[DIAG] بدء تسجيل الدخول...');
+console.log('[DRF] بدء تسجيل الدخول...');
 client.login(process.env.TOKEN).catch(error => {
   console.error('[DRF LOGIN ERROR] فشل تسجيل دخول البوت:', error?.message || error);
   process.exit(1);
