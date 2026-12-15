@@ -214,7 +214,7 @@ function tick() {
 
   // ارتفاع سعر السهم يرفع قيمة المحفظة فقط؛ لا يُحوّل إلى أموال نقدية للمؤسس.
   save(db);
-  return { co, before, price: np, open: m.open, high: m.high, low: m.low, news: newsText, owner };
+  return { co, before, price: np, open: m.open, high: m.high, low: m.low, news: newsText };
 }
 
 /* ===================== العمليات (متزامنة) ===================== */
