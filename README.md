@@ -24,11 +24,12 @@ Discord bot project (discord.js v14).
 - Asset ownership offers and buyer-side bank payment.
 
 ## Oil factory
-- Automatically produces 100 raw units every 5 minutes.
-- One barrel consumes 100 raw units; production cost is 70 SAR per barrel.
-- Barrel market price ranges from 200 to 1,000 SAR; tax calculation leaves a target net profit of 20 SAR per barrel.
-- Export requests are for 10, 100 or 1,000 barrels, depending on finished stock.
-- Only one export request can be pending per factory. The next request is created after the previous one is accepted or rejected.
+- Factory purchase price: 500,000 SAR.
+- Automatically produces 100 finished oil barrels every 5 minutes.
+- Production cost: 280 SAR per barrel (28,000 SAR per 100-barrel batch), deducted from the owner's bank account when the batch is produced. Production pauses for that cycle if the account is unavailable or the balance is insufficient.
+- Market price fluctuates between 300 and 310 SAR per barrel, giving 20–30 SAR net profit per barrel before any unrelated account activity.
+- In **My Companies**, select **شركة النفط** / the oil company to view its status, inventory, next production cycle and manage oil sales.
+- International export requests are sent by DM for 100 or 1,000 barrels, only when the factory has enough finished stock. The owner must accept or reject each request. Only one export request can be pending per factory.
 
 ## Notes
 - Never commit `.env` or a real bot token to GitHub.
