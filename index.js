@@ -796,6 +796,10 @@ client.on(Events.MessageCreate, async message => {
 });
 
 client.on(Events.Error, e => console.error('client error:', e));
+client.on('debug', m => { if (!/heartbeat/i.test(m)) console.log('[debug]', String(m).replace(/[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}/g, '***TOKEN***')); });
+client.on(Events.Warn, m => console.warn('[warn]', m));
+client.on(Events.ShardDisconnect, (e, id) => console.error('[shard disconnect]', id, e && e.code));
+client.on(Events.Invalidated, () => console.error('[invalidated] الجلسة انتهت'));
 client.on(Events.ShardError, e => console.error('shard error:', e));
 
 /* ===================== التشغيل ===================== */
@@ -827,6 +831,20 @@ if (!process.env.TOKEN || !String(process.env.TOKEN).trim()) {
   process.exit(1);
 }
 
+// ===== تشخيص الاتصال (يمكن حذفه بعد ما يشتغل البوت) =====
+{
+  const t = String(process.env.TOKEN).trim();
+  console.log(`[DIAG] طول التوكن: ${t.length} | عدد الأجزاء: ${t.split('.').length} (المفروض 3) | فيه مسافات/علامات تنصيص: ${/\s|["']/.test(String(process.env.TOKEN))}`);
+  console.log(`[DIAG] Node: ${process.version}`);
+  fetch('https://discord.com/api/v10/gateway')
+    .then(r => console.log(`[DIAG] اتصال ديسكورد API: HTTP ${r.status}`))
+    .catch(e => console.error('[DIAG] ما قدر يوصل لديسكورد:', e.message));
+  fetch('https://discord.com/api/v10/users/@me', { headers: { Authorization: `Bot ${t}` } })
+    .then(r => console.log(`[DIAG] فحص التوكن: HTTP ${r.status} (200 = التوكن صحيح، 401 = التوكن غلط)`))
+    .catch(e => console.error('[DIAG] فشل فحص التوكن:', e.message));
+  setTimeout(() => { if (!client.isReady()) console.error('[DIAG] مرّت 45 ثانية والبوت ما اتصل بعد'); }, 45000);
+}
+console.log('[DIAG] بدء تسجيل الدخول...');
 client.login(process.env.TOKEN).catch(error => {
   console.error('[DRF LOGIN ERROR] فشل تسجيل دخول البوت:', error?.message || error);
   process.exit(1);
