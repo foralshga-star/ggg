@@ -30,7 +30,7 @@ const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
 /* ===================== الكلاينت ===================== */
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages, GatewayIntentBits.MessageContent],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
   partials: [Partials.Channel, Partials.Message],
 });
 
@@ -817,11 +817,4 @@ client.once(Events.ClientReady, async () => {
   } catch (e) { console.error('فشل تسجيل الأوامر', e); }
 });
 
-if (!process.env.TOKEN) {
-  console.error('خطأ إعداد: متغير TOKEN غير موجود. أضف توكن البوت في Variables داخل Railway.');
-  process.exit(1);
-}
-client.login(process.env.TOKEN).catch(err => {
-  console.error('فشل تسجيل دخول البوت. تحقق من TOKEN وصلاحية التوكن:', err);
-  process.exit(1);
-});
+client.login(process.env.TOKEN);
