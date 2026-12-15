@@ -15,7 +15,6 @@ const FOOTER = { text: 'DRF SYSTEM | Drift Time Companies' };
 const EPH = MessageFlags.Ephemeral;
 const TICK_MS = 30 * 1000;        // كل كم ثانية تتحرك الأسعار
 const OIL_ORDER_MIN_MS = 20 * 60 * 1000; // مهلة احتياطية بين محاولات التصدير
-const OIL_ORDER_COOLDOWN_MS = 60 * 60 * 1000; // المدة بعد قبول/رفض طلب قبل ما يجي طلب تصدير جديد (غيّر الرقم 60 لعدد الدقايق اللي تبيها)
 const OIL_PRODUCTION_MS = 5 * 60 * 1000; // إنتاج خام تلقائي كل خمس دقائق
 const OIL_RAW_PER_PRODUCTION = 100; // كل دفعة تنتج 100 وحدة خام
 const OIL_RAW_PER_BARREL = 100; // كل برميل يحتاج 100 وحدة خام
@@ -64,6 +63,10 @@ const INDUSTRIES = {
       { id: 'hyundai_elantra', name: 'Hyundai Elantra', need: 200, base: 48000 },
       { id: 'hyundai_sonata', name: 'Hyundai Sonata', need: 290, base: 72000 },
       { id: 'nissan_patrol', name: 'Nissan Patrol', need: 620, base: 155000 },
+      // إضافات سيارات شفروليه بتكلفة تصنيع أقل من بقية الموديلات.
+      { id: 'chevrolet_tahoe_2018', name: 'شفروليه تاهو 2018', need: 150, base: 85000 },
+      { id: 'chevrolet_tahoe_2021', name: 'شفروليه تاهو 2021', need: 180, base: 110000 },
+      { id: 'chevrolet_caprice_2009', name: 'شفروليه كابرس 2009', need: 110, base: 35000 },
     ],
     profile: { up: 0.50, upMin: 0.003, upMax: 0.007, downMin: 0.003, downMax: 0.007, lo: 0.97, hi: 1.05 },
   },
@@ -430,8 +433,9 @@ async function handleOilExport(i) {
   const co = C.companies[order.companyId];
   if (!co || co.owner !== i.user.id) return i.reply({ embeds: [errEmbed('الشركة لم تعد مملوكة لك.')], flags: EPH });
   if (action === 'co_oil_skip') {
-    order.status = 'rejected'; order.closedAt = Date.now(); co.factory.nextOrderAt = Date.now() + OIL_ORDER_COOLDOWN_MS; save(db);
+    order.status = 'rejected'; order.closedAt = Date.now(); co.factory.nextOrderAt = Date.now(); save(db);
     const result = await i.update({ embeds: [ccard(['# __Order Rejected__', '## __تم رفض طلب التصدير__', LINE, `تم رفض طلب الدولة **${order.country || 'غير محددة'}**، ولم يتغير مخزون المصنع.`, `الكمية التي بقيت في المخزون: **${fmt(order.qty)} برميل**`, LINE].join('\n'))], components: [] });
+    oilTick(i.client).catch(e => console.error('طلب تصدير النفط التالي:', e));
     return result;
   }
   const gt = gate(db, order.guildId, order.owner);
@@ -451,7 +455,7 @@ async function handleOilExport(i) {
   const ref = genRef(); pushTx(gt.acct, { type: 'oil_export', amount: total, ref, note: `تصدير ${fmt(order.qty)} برميل إلى ${order.country || 'دولة'}` });
   co.sold = (co.sold || 0) + order.qty; co.revenue = (co.revenue || 0) + total; co.profit = (co.profit || 0) + (total - exportCost - tax);
   order.status = 'shipped'; order.closedAt = Date.now(); order.ref = ref; order.finalPrice = price; order.tax = tax;
-  co.factory.nextOrderAt = Date.now() + OIL_ORDER_COOLDOWN_MS;
+  co.factory.nextOrderAt = Date.now();
   save(db);
   const result = await i.update({ embeds: [ccard(['# __Oil Export Completed__', '## __تم التصدير بنجاح__', LINE,
     `الدولة: **${order.country || 'غير محددة'}**`, `الكمية: **${fmt(order.qty)} برميل**`,
@@ -459,6 +463,7 @@ async function handleOilExport(i) {
     `ضريبة الدولة: **${money(tax)}** (${money(taxPerBarrel)} لكل برميل)`,
     `رصيدك البنكي: **${money(gt.acct.balance)}**`, `رقم العملية: \`${ref}\``,
     `تكلفة الإنتاج: ${money(exportCost)}. صافي ربح الشركة المستهدف: ${money(OIL_TARGET_PROFIT * order.qty)}. ضريبة الدولة تُضاف إلى المستحقات الحكومية.`, LINE].join('\n'))], components: [] });
+  oilTick(i.client).catch(e => console.error('طلب تصدير النفط التالي:', e));
   return result;
 }
 
@@ -803,7 +808,7 @@ async function handleModal(i, client) {
     const r = opCreate(g, u, id.split(':')[1], i.fields.getTextInputValue('name'));
     if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
     await i.editReply({ embeds: [ccard([`# __Company Created__`, `## __تم إنشاء شركتك__`, LINE, `تم إنشاء شركة **${r.co.name}** في قطاع **${r.ind.name}**.`,
-      'مصنع النفط تكلفته 200,000 ريال. ينتج تلقائيًا 100 وحدة خام كل 5 دقائق. كل برميل يحتاج 100 وحدة خام وتكلفته 70 ريالًا. سعر البيع يتذبذب بين 200 و1,000 ريال، ويُحتسب صافي ربح مستهدف قدره 20 ريالًا بعد الضريبة. طلبات التصدير تكون 10 أو 100 أو 1,000 برميل، ولا يصل طلب جديد قبل إغلاق الطلب السابق، وبعد قبول أو رفض الطلب ينتظر المصنع ساعة كاملة قبل الطلب التالي.', LINE].join('\n'))] });
+      'مصنع النفط تكلفته 200,000 ريال. ينتج تلقائيًا 100 وحدة خام كل 5 دقائق. كل برميل يحتاج 100 وحدة خام وتكلفته 70 ريالًا. سعر البيع يتذبذب بين 200 و1,000 ريال، ويُحتسب صافي ربح مستهدف قدره 20 ريالًا بعد الضريبة. طلبات التصدير تكون 10 أو 100 أو 1,000 برميل، ولا يصل طلب جديد قبل إغلاق الطلب السابق.', LINE].join('\n'))] });
     return blog(i.guild, 'شركات | شركة جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name} | ${r.ind.name}`, inline: true }]);
   }
 

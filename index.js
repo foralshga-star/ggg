@@ -796,10 +796,6 @@ client.on(Events.MessageCreate, async message => {
 });
 
 client.on(Events.Error, e => console.error('client error:', e));
-client.on('debug', m => { if (!/heartbeat/i.test(m)) console.log('[debug]', String(m).replace(/[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}/g, '***TOKEN***')); });
-client.on(Events.Warn, m => console.warn('[warn]', m));
-client.on(Events.ShardDisconnect, (e, id) => console.error('[shard disconnect]', id, e && e.code));
-client.on(Events.Invalidated, () => console.error('[invalidated] الجلسة انتهت'));
 client.on(Events.ShardError, e => console.error('shard error:', e));
 
 /* ===================== التشغيل ===================== */
@@ -831,7 +827,6 @@ if (!process.env.TOKEN || !String(process.env.TOKEN).trim()) {
   process.exit(1);
 }
 
-console.log('[DRF] بدء تسجيل الدخول...');
 client.login(process.env.TOKEN).catch(error => {
   console.error('[DRF LOGIN ERROR] فشل تسجيل دخول البوت:', error?.message || error);
   process.exit(1);
