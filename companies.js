@@ -4,6 +4,9 @@ const {
   AttachmentBuilder, SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags,
 } = require('discord.js');
 const { load, save, banner } = require('./store');
+const sharp = require('sharp');
+const fs = require('fs');
+const path = require('path');
 const bank = require('./bank');
 const trading = require('./trading');
 const { gate, liteGate, pushTx, genRef, blog, errEmbed, money, fmt, LINE, normAr, normDigits, addTax, TAX_RATE } = bank.api;
@@ -99,6 +102,42 @@ const rnd = (a, b) => a + Math.random() * (b - a);
 const signed = n => (n > 0 ? `+${fmt(n)}` : n < 0 ? `-${fmt(-n)}` : '0');
 const pctText = (a, b) => (b ? `${a >= 0 ? '+' : '-'}${Math.abs((a / b) * 100).toFixed(1)}%` : '0.0%');
 
+
+// إنشاء شهادة ملكية PNG فريدة لكل سيارة أو عقار يتم شراؤه/نقل ملكيته.
+function xmlSafe(value) {
+  return String(value ?? '—').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch]));
+}
+async function ownershipCertificate(asset, offer, ref) {
+  const fontPath = path.join(__dirname, 'fonts', 'DejaVuSans.ttf');
+  const boldPath = path.join(__dirname, 'fonts', 'DejaVuSans-Bold.ttf');
+  const font = fs.existsSync(fontPath) ? fs.readFileSync(fontPath).toString('base64') : '';
+  const bold = fs.existsSync(boldPath) ? fs.readFileSync(boldPath).toString('base64') : font;
+  const date = new Date(asset.acquiredAt || Date.now()).toLocaleString('ar-SA', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Riyadh' });
+  const kind = asset.kind || (offer.sector === 'cars' ? 'سيارة' : 'عقار');
+  const data = [
+    ['نوع الأصل', kind], ['اسم الأصل', asset.name || offer.name],
+    ['المالك الجديد', offer.buyerName || `ID ${offer.buyer}`], ['المالك السابق', offer.sellerName || `ID ${offer.seller}`],
+    ['قيمة الشراء', `${fmt(offer.price)} ريال دريفت تايم`], ['تاريخ الإصدار', date],
+    ['رقم الإثبات', asset.id || `A${offer.id}`], ['رقم العملية', ref],
+  ];
+  const rows = data.map(([label, value], idx) => {
+    const y = 330 + idx * 48;
+    return `<text x="1040" y="${y}" class="label" text-anchor="end">${xmlSafe(label)}</text><text x="160" y="${y}" class="value" text-anchor="start">${xmlSafe(value)}</text><path d="M160 ${y+17} H1040" stroke="#3c3c3c" stroke-width="1"/>`;
+  }).join('');
+  const svg = `<svg width="1200" height="900" viewBox="0 0 1200 900" xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#111"/><stop offset="1" stop-color="#343434"/></linearGradient><linearGradient id="silver"><stop stop-color="#777"/><stop offset=".5" stop-color="#eee"/><stop offset="1" stop-color="#888"/></linearGradient></defs>
+  <style>@font-face{font-family:dt;src:url(data:font/ttf;base64,${font})}@font-face{font-family:dtb;src:url(data:font/ttf;base64,${bold})}.title{font-family:dtb;font-size:48px;fill:#f4f4f4}.sub{font-family:dt;font-size:24px;fill:#bdbdbd}.label{font-family:dtb;font-size:22px;fill:#aaa}.value{font-family:dt;font-size:21px;fill:#f5f5f5}</style>
+  <rect width="1200" height="900" rx="28" fill="url(#bg)"/><rect x="24" y="24" width="1152" height="852" rx="22" fill="none" stroke="url(#silver)" stroke-width="5"/><rect x="44" y="44" width="1112" height="812" rx="16" fill="none" stroke="#666" stroke-width="1.5"/>
+  <path d="M80 205 H1120" stroke="url(#silver)" stroke-width="3"/><path d="M80 760 H1120" stroke="#777" stroke-width="2"/>
+  <text x="600" y="115" class="title" text-anchor="middle">DRIFT TIME</text><text x="600" y="165" class="sub" text-anchor="middle">دولة دريفت تايم · سجل الملكية الرسمي</text>
+  <text x="600" y="260" class="title" text-anchor="middle" style="font-size:38px">شهادة إثبات ملكية</text><text x="600" y="300" class="sub" text-anchor="middle">OWNERSHIP CERTIFICATE</text>
+  ${rows}
+  <text x="600" y="810" class="sub" text-anchor="middle">وثيقة إلكترونية صادرة من نظام DRF SYSTEM</text>
+  <text x="600" y="840" class="sub" text-anchor="middle" style="font-size:16px">DRIFT TIME GOVERNMENT · PROPERTY &amp; VEHICLE REGISTRY</text>
+  </svg>`;
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
 function cdb(db) {
   db.cos ||= {};
   const C = db.cos;
@@ -134,20 +173,39 @@ function cdb(db) {
       }
     }
   }
-  // لا نفعّل مصنعًا قديمًا لمجرد وجود شركة نفط: يجب إثبات خصم 500,000 من سجل البنك.
-  // المصانع الجديدة تحفظ paid=true لحظة الشراء، والقديمة تتحقق من معاملة oil_factory.
+  // تحقق متكرر من شراء المصنع القديم: لا نترك paid=false عالقًا إذا كان إثبات الدفع موجودًا.
+  // بعض الإصدارات السابقة خزّنت حالة المصنع قبل أن تسجّل paid بشكل صحيح؛ لذلك نفحص
+  // سجل البنك في كل تحميل، ونقبل أيضًا دليل الإنتاج السابق الذي لا يمكن أن يحدث إلا بعد التفعيل.
+  const bankAccounts = bank.api.bankDb(db).accounts;
+  const hasOilFactoryPayment = acct => Array.isArray(acct?.tx) && acct.tx.some(tx => {
+    if (!tx) return false;
+    const type = String(tx.type || '').toLowerCase();
+    const note = norm(tx.note || '');
+    const amount = Math.abs(Number(tx.amount) || 0);
+    const recognizedType = ['oil_factory', 'oil-factory', 'oil_factory_purchase', 'company_oil_factory', 'buy_oil_factory'].includes(type);
+    const recognizedNote = note.includes('شراء مصنع نفط') || note.includes('شراء مصنع نفط ومصافي');
+    return amount >= OIL_FACTORY_PRICE && (recognizedType || recognizedNote);
+  });
   for (const co of Object.values(C.companies)) {
     if (co.sector !== 'oil') continue;
-    if (!co.factory) {
-      const acct = bank.api.bankDb(db).accounts[k(co.guildId, co.owner)];
-      const paid = Array.isArray(acct?.tx) && acct.tx.some(tx => tx?.type === 'oil_factory' && Number(tx.amount) >= OIL_FACTORY_PRICE);
-      co.factory = { purchasePrice: OIL_FACTORY_PRICE, paid, paymentVerified: paid, totalProduced: co.made || 0, nextProductionAt: Date.now() + OIL_PRODUCTION_MS, nextOrderAt: Date.now() + OIL_ORDER_MIN_MS, ordersSent: 0 };
-    } else if (typeof co.factory.paid !== 'boolean') {
-      const acct = bank.api.bankDb(db).accounts[k(co.guildId, co.owner)];
-      co.factory.paid = Array.isArray(acct?.tx) && acct.tx.some(tx => tx?.type === 'oil_factory' && Number(tx.amount) >= OIL_FACTORY_PRICE);
-      co.factory.paymentVerified = co.factory.paid;
+    const acct = bankAccounts[k(co.guildId, co.owner)];
+    const ledgerProof = hasOilFactoryPayment(acct);
+    const factory = co.factory || (co.factory = {});
+    const productionProof = Number(co.made) > 0 || Number(factory.totalProduced) > 0 || Number(factory.productionBatches) > 0 || Number(factory.lastProductionAt) > 0 || (Array.isArray(acct?.tx) && acct.tx.some(tx => tx?.type === 'oil_production' && norm(tx.note || '').includes(norm(co.name))));
+    const verified = factory.paid === true || factory.paymentVerified === true || ledgerProof || productionProof;
+    if (factory.paid !== verified || factory.paymentVerified !== verified) {
+      factory.paid = verified;
+      factory.paymentVerified = verified;
+      if (verified) {
+        factory.purchaseVerifiedAt ||= Date.now();
+        factory.paymentVerificationSource ||= ledgerProof ? 'bank_transaction' : productionProof ? 'historical_production' : 'saved_verified_flag';
+      }
     }
-    co.factory.purchasePrice = OIL_FACTORY_PRICE;
+    factory.purchasePrice = OIL_FACTORY_PRICE;
+    factory.totalProduced = Math.max(0, Number(factory.totalProduced) || Number(co.made) || 0);
+    if (!Number(factory.nextProductionAt)) factory.nextProductionAt = Date.now() + OIL_PRODUCTION_MS;
+    if (!Number(factory.nextOrderAt)) factory.nextOrderAt = Date.now() + OIL_ORDER_MIN_MS;
+    if (!Number.isFinite(Number(factory.ordersSent))) factory.ordersSent = 0;
     const finished = co.inv?.prod?.crude;
     if (finished) finished.cost = Math.max(0, Number(finished.qty) || 0) * OIL_COST_PER_BARREL;
   }
@@ -939,7 +997,24 @@ async function handleTransferButton(i) {
   assetRecord.acquiredAt = new Date().toISOString(); assetRecord.transferRef = ref;
   offer.status = 'accepted'; offer.closedAt = Date.now(); offer.assetId = assetId;
   save(db);
-  await i.update({ content: `تم قبول العرض وإتمام الدفع. أصبحت ملكية **${offer.name}** باسمك. رقم العملية: ${ref}`, embeds: [], components: [] });
+  await i.update({ content: `تم قبول العرض وإتمام الدفع. أصبحت ملكية **${offer.name}** باسمك. أرسلنا شهادة الملكية إلى الخاص. رقم العملية: ${ref}`, embeds: [], components: [] });
+  try {
+    const buyer = await i.client.users.fetch(offer.buyer);
+    offer.buyerName = buyer.globalName || buyer.username || `ID ${offer.buyer}`;
+    try { const sellerUser = await i.client.users.fetch(offer.seller); offer.sellerName = sellerUser.globalName || sellerUser.username || `ID ${offer.seller}`; } catch {}
+    const certificate = await ownershipCertificate(assetRecord, offer, ref);
+    const attachment = new AttachmentBuilder(certificate, { name: `DriftTime-${assetRecord.id || offer.id}-certificate.png` });
+    await buyer.send({ content: `**دولة دريفت تايم | شهادة إثبات ملكية**\nتم تسجيل ${assetRecord.kind} **${assetRecord.name}** باسمك. احتفظ بهذه الشهادة كإثبات للملكية.`, files: [attachment] });
+  } catch (e) {
+    console.error('تعذر إرسال شهادة الملكية للخاص:', e.message);
+    try {
+      const certificate = await ownershipCertificate(assetRecord, offer, ref);
+      await i.followUp({ content: 'تعذر إرسال الشهادة إلى الخاص بسبب إعدادات الرسائل. هذه نسختك الخاصة من إثبات الملكية:', files: [new AttachmentBuilder(certificate, { name: `DriftTime-${assetRecord.id || offer.id}-certificate.png` })], flags: EPH });
+    } catch (fallbackError) {
+      console.error('تعذر إرسال الشهادة كرسالة خاصة مؤقتة:', fallbackError.message);
+      try { await i.followUp({ content: `تم تسجيل ملكية **${offer.name}** باسمك، لكن تعذر إرفاق صورة الشهادة. رقم العملية: ${ref}`, flags: EPH }); } catch {}
+    }
+  }
   try { const seller = await i.client.users.fetch(offer.seller); await seller.send(`تم بيع **${offer.name}** إلى <@${offer.buyer}> بمبلغ ${money(offer.price)}. رقم العملية: ${ref}`); } catch {}
 }
 
