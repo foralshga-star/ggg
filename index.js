@@ -732,25 +732,32 @@ client.on('interactionCreate', async interaction => {
   // شبكة أمان لمهلة Discord (3 ثوانٍ): إذا كان أحد الأنظمة ما زال يعالج التفاعل
   // بعد 2.2 ثانية، نؤكد استلامه تلقائياً قبل انتهاء المهلة.
   // نكيّف reply/update بعد التأجيل حتى تكمل الأنظمة القديمة عملها دون Unknown interaction.
-  const originalReply = interaction.reply.bind(interaction);
-  const originalUpdate = interaction.update.bind(interaction);
-  const originalFollowUp = interaction.followUp.bind(interaction);
-  const originalEditReply = interaction.editReply.bind(interaction);
+  // بعض أنواع Discord interactions (مثل أوامر Slash وAutocomplete) لا تملك update().
+  // لا تستدعِ bind إلا للطرق الموجودة فعلًا؛ وإلا يتعطل كل التفاعل قبل وصوله إلى mainHandler.
+  const originalReply = typeof interaction.reply === 'function' ? interaction.reply.bind(interaction) : null;
+  const originalUpdate = typeof interaction.update === 'function' ? interaction.update.bind(interaction) : null;
+  const originalFollowUp = typeof interaction.followUp === 'function' ? interaction.followUp.bind(interaction) : null;
+  const originalEditReply = typeof interaction.editReply === 'function' ? interaction.editReply.bind(interaction) : null;
 
-  interaction.reply = async payload => {
-    if (interaction.replied) return originalFollowUp(payload);
-    if (interaction.deferred) {
-      // deferReply للأوامر والمودالات يقابله editReply، وdeferUpdate للمكونات يقابله followUp.
-      if (interaction._drfAutoDeferred === 'update' || interaction.isMessageComponent?.()) return originalFollowUp(payload);
-      return originalEditReply(payload);
-    }
-    return originalReply(payload);
-  };
-  interaction.update = async payload => {
-    if (interaction.replied) return originalFollowUp(payload);
-    if (interaction.deferred) return originalEditReply(payload);
-    return originalUpdate(payload);
-  };
+  if (originalReply) {
+    interaction.reply = async payload => {
+      if (interaction.replied && originalFollowUp) return originalFollowUp(payload);
+      if (interaction.deferred) {
+        // deferReply للأوامر والمودالات يقابله editReply، وdeferUpdate للمكونات يقابله followUp.
+        if ((interaction._drfAutoDeferred === 'update' || interaction.isMessageComponent?.()) && originalFollowUp) return originalFollowUp(payload);
+        if (originalEditReply) return originalEditReply(payload);
+      }
+      return originalReply(payload);
+    };
+  }
+  // update() متاحة لمكونات الرسائل فقط؛ لا نضيفها اصطناعيًا إلى أنواع التفاعل الأخرى.
+  if (originalUpdate) {
+    interaction.update = async payload => {
+      if (interaction.replied && originalFollowUp) return originalFollowUp(payload);
+      if (interaction.deferred && originalEditReply) return originalEditReply(payload);
+      return originalUpdate(payload);
+    };
+  }
 
   const watchdog = setTimeout(async () => {
     if (interaction.deferred || interaction.replied || !interaction.isRepliable?.()) return;
