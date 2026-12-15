@@ -30,7 +30,7 @@ const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
 /* ===================== الكلاينت ===================== */
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages, GatewayIntentBits.MessageContent],
   partials: [Partials.Channel, Partials.Message],
 });
 
@@ -726,12 +726,56 @@ async function failSafe(interaction, content) {
 }
 
 client.on('interactionCreate', async interaction => {
-  await mainHandler(interaction);
-  // شبكة أمان: أي زر/قائمة/أمر داخل السيرفر ما رد عليه أي نظام (غالباً رسالة قديمة أو بنل ما اتحدث)
-  // رسائل الخاص مستثناة لأن أسئلة الخاص ترد عليها collectors
-  if (interaction.guild && !interaction.deferred && !interaction.replied) {
-    console.warn(`[تفاعل بدون رد] ${interaction.customId || interaction.commandName || interaction.type}`);
-    await failSafe(interaction, 'هذا الزر/القائمة **قديم أو غير مفعّل**. اطلب من الإدارة إعادة إرسال البنل بالأمر الخاص فيه.');
+  // شبكة أمان لمهلة Discord (3 ثوانٍ): إذا كان أحد الأنظمة ما زال يعالج التفاعل
+  // بعد 2.2 ثانية، نؤكد استلامه تلقائياً قبل انتهاء المهلة.
+  // نكيّف reply/update بعد التأجيل حتى تكمل الأنظمة القديمة عملها دون Unknown interaction.
+  const originalReply = interaction.reply.bind(interaction);
+  const originalUpdate = interaction.update.bind(interaction);
+  const originalFollowUp = interaction.followUp.bind(interaction);
+  const originalEditReply = interaction.editReply.bind(interaction);
+
+  interaction.reply = async payload => {
+    if (interaction.replied) return originalFollowUp(payload);
+    if (interaction.deferred) {
+      // deferReply للأوامر والمودالات يقابله editReply، وdeferUpdate للمكونات يقابله followUp.
+      if (interaction._drfAutoDeferred === 'update' || interaction.isMessageComponent?.()) return originalFollowUp(payload);
+      return originalEditReply(payload);
+    }
+    return originalReply(payload);
+  };
+  interaction.update = async payload => {
+    if (interaction.replied) return originalFollowUp(payload);
+    if (interaction.deferred) return originalEditReply(payload);
+    return originalUpdate(payload);
+  };
+
+  const watchdog = setTimeout(async () => {
+    if (interaction.deferred || interaction.replied || !interaction.isRepliable?.()) return;
+    try {
+      if (interaction.isButton?.() || interaction.isStringSelectMenu?.() || interaction.isUserSelectMenu?.() || interaction.isRoleSelectMenu?.() || interaction.isChannelSelectMenu?.() || interaction.isMentionableSelectMenu?.()) {
+        interaction._drfAutoDeferred = 'update';
+        await interaction.deferUpdate();
+      } else {
+        interaction._drfAutoDeferred = 'reply';
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      }
+    } catch (e) {
+      console.warn('[DRF interaction watchdog]', e?.code || e?.message || e);
+    }
+  }, 2200);
+
+  try {
+    await mainHandler(interaction);
+    // شبكة أمان: أي تفاعل لم يتلقَّ رداً من أي نظام.
+    if (interaction.guild && !interaction.deferred && !interaction.replied) {
+      console.warn(`[تفاعل بدون رد] ${interaction.customId || interaction.commandName || interaction.type}`);
+      await failSafe(interaction, 'هذا الزر/القائمة **قديم أو غير مفعّل**. اطلب من الإدارة إعادة إرسال البنل بالأمر الخاص فيه.');
+    }
+  } catch (err) {
+    console.error('[interactionCreate]', err);
+    await failSafe(interaction, 'صار خطأ غير متوقع، جرب مرة ثانية. لو تكرر كلم الإدارة.');
+  } finally {
+    clearTimeout(watchdog);
   }
 });
 
@@ -757,7 +801,7 @@ client.once(Events.ClientReady, async () => {
   trading.start(client); // سوق الأسهم (تحديث كل 30 ثانية)
   bank.start(client); // فحص القروض المتأخرة والضرائب
   invest.start(client); // تسوية الاستثمارات
-  companies.start(); // نظام الشركات (حركة الأسعار)
+  companies.start(client); // نظام الشركات والمصانع والتصدير
   setTimeout(autoBackup, 60 * 1000);
   setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {
@@ -773,4 +817,11 @@ client.once(Events.ClientReady, async () => {
   } catch (e) { console.error('فشل تسجيل الأوامر', e); }
 });
 
-client.login(process.env.TOKEN);
+if (!process.env.TOKEN) {
+  console.error('خطأ إعداد: متغير TOKEN غير موجود. أضف توكن البوت في Variables داخل Railway.');
+  process.exit(1);
+}
+client.login(process.env.TOKEN).catch(err => {
+  console.error('فشل تسجيل دخول البوت. تحقق من TOKEN وصلاحية التوكن:', err);
+  process.exit(1);
+});
