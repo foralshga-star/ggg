@@ -319,7 +319,7 @@ function opCraft(g, u, cid, pid, qtyText) {
     if (slot.qty <= 0) delete co.inv.res[r.id];
   }
   const out = (co.inv.prod[pid] ||= { qty: 0, cost: 0 });
-  out.qty += q.value; out.cost += cost;
+  out.qty += q.value; out.cost += cost; out.craftedAt ||= new Date().toISOString();
   co.made += q.value;
   save(db);
   return { co, p, qty: q.value, cost: Math.round(cost), stock: out.qty, idr: gt.idr };
@@ -770,20 +770,26 @@ async function handleMenu(i) {
   }
   if (choice === 'assets') {
     resetMenu();
-    const owned = Object.values(C.assets).filter(a => a.guildId === g && a.owner === u && !a.transferred);
-    if (!owned.length) return i.reply({ embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, 'ما عندك أصول مسجلة. تقدر تشتري سيارة/عقار من عروض نقل الملكية.', LINE].join('\n'), [])], flags: EPH });
+    const items = deedItems(C, g, u);
+    if (!items.length) return i.reply({ embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, 'ما عندك سيارات أو عقارات. صنّع سيارة/عقار من شركتك، أو اشتر من عروض نقل الملكية.', LINE].join('\n'), [])], flags: EPH });
     await i.deferReply({ flags: EPH });
-    const shown = owned.slice(0, 10);
+    const shown = items.slice(0, DEED_MAX);
     const files = [];
-    for (const a of shown) {
-      try { files.push(new AttachmentBuilder(await buildDeedPng(db, a), { name: `deed-${a.id}.png` })); }
-      catch (e) { console.error('[DRF DEED] فشل رسم وثيقة الأصل', a.id, e); }
+    for (const it of shown) {
+      try { files.push(new AttachmentBuilder(await renderDeedItem(db, it), { name: `deed-${files.length + 1}.png` })); }
+      catch (e) { console.error('[DRF DEED] فشل رسم وثيقة', e); }
     }
-    const fields = shown.map(a => ({ name: `${a.name} · ${a.kind}`, value: `رقم الأصل: \`${a.id}\`\nالقيمة المسجلة: **${money(a.value)}**`, inline: true }));
+    const fields = [];
+    for (const a of items.filter(x => x.type === 'asset').slice(0, 12).map(x => x.a)) fields.push({ name: `${a.name} · ${a.kind}`, value: `مشترى · رقم الأصل: \`${a.id}\`\nالقيمة المسجلة: **${money(a.value)}**`, inline: true });
+    const seen = new Set();
+    for (const it of items.filter(x => x.type === 'unit')) {
+      const key = it.co.id + it.p.id; if (seen.has(key) || fields.length >= 24) continue; seen.add(key);
+      fields.push({ name: `${it.p.name} · ${it.co.sector === 'cars' ? 'سيارة' : 'عقار'}`, value: `مصنّع في **${it.co.name}**\nالكمية: **${fmt(it.qty)}**\nتكلفة الوحدة: **${money(Math.round((Number(it.slot.cost) || 0) / (Number(it.slot.qty) || 1)))}**`, inline: true });
+    }
     const note = files.length < shown.length ? '\n⚠️ تعذر رسم بعض الوثائق، جرّب مرة ثانية.' : '';
-    const more = owned.length > shown.length ? `\n(نعرض أول ${shown.length} أصول من ${owned.length})` : '';
+    const more = items.length > shown.length ? `\n(نعرض أول ${shown.length} من ${items.length})` : '';
     return i.editReply({
-      embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, `عدد أصولك: **${owned.length}**\nوثائق إثبات الملكية مرفقة تحت.${more}${note}`, LINE].join('\n'), fields)],
+      embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, `عدد سياراتك وعقاراتك: **${items.length}**\nوثائق إثبات الملكية مرفقة تحت.${more}${note}`, LINE].join('\n'), fields)],
       files,
       components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('co_deeds').setLabel('إرسال الوثائق للخاص').setEmoji('📩').setStyle(ButtonStyle.Secondary))],
     });
@@ -952,17 +958,49 @@ async function sendDeed(user, db, asset, text) {
   return file;
 }
 
+// كل سيارة/عقار تملكه: الأصول المشتراة + الوحدات المصنّعة في مخزون شركاتك
+function deedItems(C, g, u) {
+  const items = [];
+  for (const a of Object.values(C.assets)) if (a.guildId === g && a.owner === u && !a.transferred) items.push({ type: 'asset', a });
+  for (const co of Object.values(C.companies)) {
+    if (co.guildId !== g || co.owner !== u || !['cars', 'estate'].includes(co.sector)) continue;
+    for (const p of indOf(co).products) {
+      const slot = co.inv?.prod?.[p.id];
+      const qty = Math.floor(Number(slot?.qty) || 0);
+      for (let n = 1; n <= qty; n++) items.push({ type: 'unit', co, p, slot, n, qty });
+    }
+  }
+  return items;
+}
+function unitDeedPng(co, p, slot, n, idr) {
+  const unitCost = Math.round((Number(slot.cost) || 0) / (Number(slot.qty) || 1));
+  return renderDeed({
+    kind: co.sector === 'cars' ? 'سيارة' : 'عقار', name: p.name, assetId: `${co.id}-${p.id}-${n}`,
+    owner: idr?.name, ownerIdNumber: idr?.idNumber, sourceLabel: 'مصدر الملكية', seller: `تصنيع ${co.name}`,
+    value: unitCost, ref: '', issuedAt: slot.craftedAt,
+  });
+}
+async function renderDeedItem(db, it) {
+  if (it.type === 'asset') return buildDeedPng(db, it.a);
+  return unitDeedPng(it.co, it.p, it.slot, it.n, db.ids?.[`${it.co.guildId}:${it.co.owner}`]);
+}
+const DEED_MAX = 10;
+
 async function handleDeeds(i) {
   const db = load(), C = cdb(db), g = i.guild.id, u = i.user.id;
-  const owned = Object.values(C.assets).filter(a => a.guildId === g && a.owner === u && !a.transferred);
-  if (!owned.length) return i.reply({ content: 'ما عندك سيارات أو عقارات مسجلة عشان أصدر لها وثائق.', flags: EPH });
+  const items = deedItems(C, g, u);
+  if (!items.length) return i.reply({ content: 'ما عندك سيارات أو عقارات عشان أصدر لها وثائق.', flags: EPH });
   await i.deferReply({ flags: EPH });
   let ok = 0;
-  for (const a of owned.slice(0, 10)) {
-    try { await sendDeed(i.user, db, a); ok++; } catch (e) { console.error('[DRF DEED] فشل إرسال وثيقة للخاص:', e); if (ok === 0) break; }
+  for (const it of items.slice(0, DEED_MAX)) {
+    try {
+      const file = new AttachmentBuilder(await renderDeedItem(db, it), { name: `deed-${ok + 1}.png` });
+      await i.user.send({ content: `📜 **وثيقة إثبات ملكية** — ${it.type === 'asset' ? it.a.name : it.p.name}`, files: [file] });
+      ok++;
+    } catch (e) { console.error('[DRF DEED] فشل إرسال وثيقة للخاص:', e); if (ok === 0) break; }
   }
   if (!ok) return i.editReply({ content: 'ما قدرت أرسل لك الوثائق بالخاص. افتح الرسائل الخاصة من إعدادات الخصوصية للسيرفر وجرّب مرة ثانية.' });
-  return i.editReply({ content: `تم إرسال **${ok}** وثيقة ملكية إلى الخاص.${owned.length > 10 ? ' (أول 10 أصول فقط)' : ''}` });
+  return i.editReply({ content: `تم إرسال **${ok}** وثيقة ملكية إلى الخاص.${items.length > DEED_MAX ? ` (أول ${DEED_MAX} فقط من ${items.length})` : ''}` });
 }
 
 async function handleTransferButton(i) {
@@ -1053,8 +1091,21 @@ async function handleModal(i, client) {
   if (action === 'craft') {
     const r = opCraft(g, u, cid, key, qty);
     if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
-    return i.editReply({ embeds: [ccard(['# __Crafting Done__', '## __تم التصنيع__', LINE, `صنّعت **${fmt(r.qty)} ${r.p.name}** في شركة **${r.co.name}**.`, LINE].join('\n'), [
+    await i.editReply({ embeds: [ccard(['# __Crafting Done__', '## __تم التصنيع__', LINE, `صنّعت **${fmt(r.qty)} ${r.p.name}** في شركة **${r.co.name}**.`, LINE].join('\n'), [
       { name: 'تكلفة التصنيع', value: money(r.cost), inline: true }, { name: `مخزونك من ${r.p.name}`, value: fmt(r.stock), inline: true }])] });
+    if (['cars', 'estate'].includes(r.co.sector)) {
+      try {
+        const slot = r.co.inv.prod[r.p.id], first = Math.max(1, r.stock - r.qty + 1), last = Math.max(first, Math.min(r.stock, first + 2));
+        for (let n = first; n <= last; n++) {
+          const png = await unitDeedPng(r.co, r.p, slot, n, r.idr);
+          await i.user.send({ content: `📜 **وثيقة إثبات ملكية ${r.co.sector === 'cars' ? 'سيارة' : 'عقار'}** — ${r.p.name}`, files: [new AttachmentBuilder(png, { name: `deed-${r.co.id}-${r.p.id}-${n}.png` })] });
+        }
+      } catch (e) {
+        console.error('[DRF DEED] فشل إرسال وثيقة التصنيع:', e);
+        try { await i.followUp({ content: 'تم التصنيع، لكن ما قدرت أرسل الوثيقة بالخاص. افتح الرسائل الخاصة، وبعدها شوفها من **أصولي**.', flags: EPH }); } catch {}
+      }
+    }
+    return;
   }
   const r = opSell(g, u, cid, key, qty);
   if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });

@@ -36,6 +36,3 @@ Discord bot project (discord.js v14).
 - Never commit `.env` or a real bot token to GitHub.
 - Users must allow DMs to receive identity questions, export requests and transfer offers.
 - The bot needs the required channel, role and message permissions in Discord.
-
-## شهادات إثبات الملكية
-- عند إتمام شراء سيارة أو عقار عبر نقل الملكية، يُنشئ النظام شهادة ملكية PNG بتصميم رصاصي وأسود باسم DRIFT TIME ويرسلها تلقائيًا إلى الخاص للمشتري، وتتضمن رقم الأصل والعملية والمالك السابق والجديد والقيمة والتاريخ.
