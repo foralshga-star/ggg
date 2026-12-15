@@ -30,6 +30,7 @@ const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
 /* ===================== الكلاينت ===================== */
 const client = new Client({
+  // أوامر السلاش تعمل عبر Guilds، والخاص مطلوب لرسائل التقديم والتنبيهات.
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
   partials: [Partials.Channel, Partials.Message],
 });
@@ -726,6 +727,8 @@ async function failSafe(interaction, content) {
 }
 
 client.on('interactionCreate', async interaction => {
+  const interactionLabel = interaction.commandName || interaction.customId || `type:${interaction.type}`;
+  console.log(`[تفاعل وارد] ${interactionLabel} | ${interaction.user?.tag || interaction.user?.id || 'unknown'}`);
   // شبكة أمان لمهلة Discord (3 ثوانٍ): إذا كان أحد الأنظمة ما زال يعالج التفاعل
   // بعد 2.2 ثانية، نؤكد استلامه تلقائياً قبل انتهاء المهلة.
   // نكيّف reply/update بعد التأجيل حتى تكمل الأنظمة القديمة عملها دون Unknown interaction.
@@ -767,9 +770,11 @@ client.on('interactionCreate', async interaction => {
   try {
     await mainHandler(interaction);
     // شبكة أمان: أي تفاعل لم يتلقَّ رداً من أي نظام.
-    if (interaction.guild && !interaction.deferred && !interaction.replied) {
-      console.warn(`[تفاعل بدون رد] ${interaction.customId || interaction.commandName || interaction.type}`);
-      await failSafe(interaction, 'هذا الزر/القائمة **قديم أو غير مفعّل**. اطلب من الإدارة إعادة إرسال البنل بالأمر الخاص فيه.');
+    if (!interaction.deferred && !interaction.replied && interaction.isRepliable?.()) {
+      console.warn(`[تفاعل بدون معالج] ${interactionLabel}`);
+      await failSafe(interaction, interaction.guild
+        ? 'هذا الأمر أو الزر غير معروف في النسخة الحالية. حدّث البنل أو أعد تسجيل أوامر البوت.'
+        : 'تعذر تنفيذ هذا التفاعل. أعد المحاولة من داخل السيرفر.');
     }
   } catch (err) {
     console.error('[interactionCreate]', err);
@@ -795,7 +800,7 @@ client.on(Events.ShardError, e => console.error('shard error:', e));
 
 /* ===================== التشغيل ===================== */
 client.once(Events.ClientReady, async () => {
-  console.log(`${client.user.tag} شغال`);
+  console.log(`[DRF READY] ${client.user.tag} شغال | Guilds: ${client.guilds.cache.size} | Commands: ${commands.length}`);
   client.user.setActivity('DRF SYSTEM');
   try { identity.migrateIdNumbers(); } catch (e) { console.error('فشل تحويل أرقام الهويات', e); }
   trading.start(client); // سوق الأسهم (تحديث كل 30 ثانية)
@@ -807,14 +812,22 @@ client.once(Events.ClientReady, async () => {
   try {
     if (process.env.GUILD_ID) {
       const guild = await client.guilds.fetch(process.env.GUILD_ID);
-      await guild.commands.set(commands);
+      const registered = await guild.commands.set(commands);
       await client.application.commands.set([]); // يمسح الأوامر العامة القديمة عشان ما تتكرر
-      console.log('تم تسجيل الأوامر في السيرفر');
+      console.log(`[DRF COMMANDS] تم تسجيل ${registered.size} أمر في السيرفر ${guild.id}`);
     } else {
-      await client.application.commands.set(commands);
-      console.log('تم تسجيل الأوامر عامة (ممكن تتأخر شوي)');
+      const registered = await client.application.commands.set(commands);
+      console.log(`[DRF COMMANDS] تم تسجيل ${registered.size} أمر عالميًا (قد يتأخر ظهورها في Discord)`);
     }
   } catch (e) { console.error('فشل تسجيل الأوامر', e); }
 });
 
-client.login(process.env.TOKEN);
+if (!process.env.TOKEN || !String(process.env.TOKEN).trim()) {
+  console.error('[DRF STARTUP ERROR] متغير TOKEN غير موجود. أضفه في Railway → Variables ثم أعد النشر.');
+  process.exit(1);
+}
+
+client.login(process.env.TOKEN).catch(error => {
+  console.error('[DRF LOGIN ERROR] فشل تسجيل دخول البوت:', error?.message || error);
+  process.exit(1);
+});
