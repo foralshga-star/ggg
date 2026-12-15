@@ -29,7 +29,7 @@ Discord bot project (discord.js v14).
 - Production cost: 280 SAR per barrel (28,000 SAR per 100-barrel batch), deducted from the owner's bank account when the batch is produced. Production pauses for that cycle if the account is unavailable or the balance is insufficient.
 - Market price fluctuates between 300 and 310 SAR per barrel, giving 20–30 SAR net profit per barrel before any unrelated account activity.
 - In **My Companies**, select **شركة النفط** / the oil company to view its status, inventory, next production cycle and manage oil sales.
-- International export requests are sent by DM for 100 or 1,000 barrels, only when the factory has enough finished stock. The owner must accept or reject each request. Only one export request can be pending per factory.
+- International export requests are sent one at a time by DM for 100 or 1,000 barrels, only for a factory whose 500,000 purchase is verified and which has enough finished stock. The owner must accept or reject each request. If Discord temporarily rejects the DM, the request remains pending and the bot retries delivery every 60 seconds; it is not silently discarded.
 
 ## Notes
 - Never commit `.env` or a real bot token to GitHub.

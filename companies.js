@@ -134,10 +134,19 @@ function cdb(db) {
       }
     }
   }
-  // ترحيل مصانع النفط القديمة إلى سعر المصنع الجديد دون خصم فرق السعر بأثر رجعي.
+  // لا نفعّل مصنعًا قديمًا لمجرد وجود شركة نفط: يجب إثبات خصم 500,000 من سجل البنك.
+  // المصانع الجديدة تحفظ paid=true لحظة الشراء، والقديمة تتحقق من معاملة oil_factory.
   for (const co of Object.values(C.companies)) {
     if (co.sector !== 'oil') continue;
-    co.factory ||= { purchasePrice: OIL_FACTORY_PRICE, totalProduced: co.made || 0, nextProductionAt: Date.now() + OIL_PRODUCTION_MS, nextOrderAt: Date.now() + OIL_ORDER_MIN_MS, ordersSent: 0 };
+    if (!co.factory) {
+      const acct = bank.api.bankDb(db).accounts[k(co.guildId, co.owner)];
+      const paid = Array.isArray(acct?.tx) && acct.tx.some(tx => tx?.type === 'oil_factory' && Number(tx.amount) >= OIL_FACTORY_PRICE);
+      co.factory = { purchasePrice: OIL_FACTORY_PRICE, paid, paymentVerified: paid, totalProduced: co.made || 0, nextProductionAt: Date.now() + OIL_PRODUCTION_MS, nextOrderAt: Date.now() + OIL_ORDER_MIN_MS, ordersSent: 0 };
+    } else if (typeof co.factory.paid !== 'boolean') {
+      const acct = bank.api.bankDb(db).accounts[k(co.guildId, co.owner)];
+      co.factory.paid = Array.isArray(acct?.tx) && acct.tx.some(tx => tx?.type === 'oil_factory' && Number(tx.amount) >= OIL_FACTORY_PRICE);
+      co.factory.paymentVerified = co.factory.paid;
+    }
     co.factory.purchasePrice = OIL_FACTORY_PRICE;
     const finished = co.inv?.prod?.crude;
     if (finished) finished.cost = Math.max(0, Number(finished.qty) || 0) * OIL_COST_PER_BARREL;
@@ -233,7 +242,7 @@ function opCreate(g, u, sector, name) {
   }
   const id = `C${++C.seq}`;
   const co = { id, guildId: g, owner: u, sector, name, createdAt: new Date().toISOString(), inv: { res: {}, prod: {} }, made: 0, sold: 0, revenue: 0, profit: 0 };
-  if (sector === 'oil') co.factory = { purchasePrice: OIL_FACTORY_PRICE, totalProduced: 0, productionBatches: 0, nextProductionAt: Date.now() + OIL_PRODUCTION_MS, nextOrderAt: Date.now() + OIL_ORDER_MIN_MS, ordersSent: 0 };
+  if (sector === 'oil') co.factory = { purchasePrice: OIL_FACTORY_PRICE, paid: true, paymentVerified: true, totalProduced: 0, productionBatches: 0, nextProductionAt: Date.now() + OIL_PRODUCTION_MS, nextOrderAt: Date.now() + OIL_ORDER_MIN_MS, ordersSent: 0 };
   C.companies[id] = co;
   save(db);
   return { co, ind, idr: gt.idr };
@@ -311,6 +320,7 @@ function opSell(g, u, cid, pid, qtyText) {
   const qty = q.all ? slot.qty : q.value;
   if (qty > slot.qty) return { error: `عندك **${fmt(slot.qty)}** ${p.name} فقط.` };
   if (co.sector === 'oil') {
+    if (co.factory?.paid !== true) return { error: `مصنع النفط غير مفعّل. يجب شراء المصنع ودفع ${money(OIL_FACTORY_PRICE)} أولاً.` };
     const pendingExport = Object.values(C.transfers).some(o => o?.kind === 'oil_export' && o.companyId === co.id && o.status === 'pending');
     if (pendingExport) return { error: 'لديك طلب تصدير نفط قيد المراجعة. أنهِ الطلب أولاً قبل البيع اليدوي.' };
     if (qty > 1000) return { error: 'الحد الأقصى لبيع النفط في العملية الواحدة 1,000 برميل.' };
@@ -384,8 +394,15 @@ async function oilTick(client) {
     const notifications = [];
     for (const co of Object.values(C.companies)) {
       if (co.sector !== 'oil') continue;
-      co.factory ||= { purchasePrice: OIL_FACTORY_PRICE, totalProduced: co.made || 0, productionBatches: 0, nextProductionAt: now + OIL_PRODUCTION_MS, nextOrderAt: now + OIL_ORDER_MIN_MS, ordersSent: 0 };
+      co.factory ||= { purchasePrice: OIL_FACTORY_PRICE, paid: false, paymentVerified: false, totalProduced: co.made || 0, productionBatches: 0, nextProductionAt: now + OIL_PRODUCTION_MS, nextOrderAt: now + OIL_ORDER_MIN_MS, ordersSent: 0 };
       co.factory.purchasePrice = OIL_FACTORY_PRICE;
+      if (co.factory.paid !== true) {
+        if (co.factory.lastProductionStatus !== 'factory_not_paid') {
+          co.factory.lastProductionStatus = 'factory_not_paid';
+          changed = true;
+        }
+        continue;
+      }
       if (!Number(co.factory.nextProductionAt)) co.factory.nextProductionAt = now + OIL_PRODUCTION_MS;
 
       // لا تُنتج دفعة إلا بعد خصم تكلفتها الفعلية من حساب مالك المصنع.
@@ -413,8 +430,16 @@ async function oilTick(client) {
         changed = true;
       }
 
-      const pendingOrder = Object.values(C.transfers).some(o => o?.kind === 'oil_export' && o.companyId === co.id && o.status === 'pending');
-      if (pendingOrder || now < (Number(co.factory.nextOrderAt) || 0)) continue;
+      const pendingOrder = Object.values(C.transfers).find(o => o?.kind === 'oil_export' && o.companyId === co.id && o.status === 'pending');
+      if (pendingOrder) {
+        // إذا تعذر إرسال الخاص، يبقى الطلب معلقًا ويعاد إرسال الرسالة بدل إخفائه أو إلغائه.
+        if (!pendingOrder.dmSentAt && now >= (Number(pendingOrder.nextDmRetryAt) || 0) && client) {
+          const slot = co.inv.prod.crude;
+          notifications.push({ ownerId: co.owner, companyId: co.id, orderId: pendingOrder.id, qty: pendingOrder.qty, country: pendingOrder.country, unitPrice: pendingOrder.unitPrice, availableStock: Number(slot?.qty) || 0, companyName: co.name });
+        }
+        continue;
+      }
+      if (now < (Number(co.factory.nextOrderAt) || 0)) continue;
       const slot = co.inv.prod.crude;
       const availableStock = Math.max(0, Number(slot?.qty) || 0);
       if (availableStock < 100) {
@@ -427,7 +452,7 @@ async function oilTick(client) {
       const country = OIL_COUNTRIES[Math.floor(Math.random() * OIL_COUNTRIES.length)];
       const orderId = genRef();
       const unitPrice = C.prod['oil.crude'].price;
-      C.transfers[`oil:${orderId}`] = { id: orderId, kind: 'oil_export', companyId: co.id, guildId: co.guildId, owner: co.owner, qty, country, unitPrice, status: 'pending', createdAt: now };
+      C.transfers[`oil:${orderId}`] = { id: orderId, kind: 'oil_export', companyId: co.id, guildId: co.guildId, owner: co.owner, qty, country, unitPrice, status: 'pending', createdAt: now, dmAttempts: 0, nextDmRetryAt: now, dmSentAt: null };
       co.factory.ordersSent = (co.factory.ordersSent || 0) + 1;
       co.factory.nextOrderAt = now + OIL_ORDER_MIN_MS;
       changed = true;
@@ -455,14 +480,24 @@ async function oilTick(client) {
           'وافق على التصدير لخصم الكمية وإيداع قيمة الطلب، أو ارفض للاحتفاظ بالمخزون.'].join('\n'))], components: [new ActionRowBuilder().addComponents(
           new ButtonBuilder().setCustomId(`co_oil_ship:${notice.orderId}`).setLabel('قبول وتصدير').setStyle(ButtonStyle.Success),
           new ButtonBuilder().setCustomId(`co_oil_skip:${notice.orderId}`).setLabel('رفض الطلب').setStyle(ButtonStyle.Secondary))] });
+        const latest = load(), latestC = cdb(latest);
+        const deliveredOrder = latestC.transfers[`oil:${notice.orderId}`];
+        if (deliveredOrder?.status === 'pending') {
+          deliveredOrder.dmAttempts = (deliveredOrder.dmAttempts || 0) + 1;
+          deliveredOrder.dmSentAt = Date.now();
+          deliveredOrder.dmLastError = null;
+          save(latest);
+        }
       } catch (e) {
         const latest = load(), latestC = cdb(latest);
         const failedOrder = latestC.transfers[`oil:${notice.orderId}`];
-        const latestCompany = latestC.companies[notice.companyId];
-        if (failedOrder?.status === 'pending') { failedOrder.status = 'undeliverable'; failedOrder.closedAt = Date.now(); }
-        if (latestCompany?.factory) latestCompany.factory.nextOrderAt = Date.now() + OIL_PRODUCTION_MS;
+        if (failedOrder?.status === 'pending') {
+          failedOrder.dmAttempts = (failedOrder.dmAttempts || 0) + 1;
+          failedOrder.nextDmRetryAt = Date.now() + 60 * 1000;
+          failedOrder.dmLastError = String(e?.message || e).slice(0, 300);
+        }
         save(latest);
-        console.warn(`تعذر إرسال طلب تصدير النفط إلى ${notice.ownerId}:`, e.message);
+        console.warn(`تعذر إرسال طلب تصدير النفط إلى ${notice.ownerId}؛ ستتم إعادة المحاولة:`, e.message);
       }
     }
   } finally {
@@ -477,6 +512,7 @@ async function handleOilExport(i) {
   if (i.user.id !== order.owner) return i.reply({ embeds: [errEmbed('طلب التصدير مخصص لمالك المصنع فقط.')], flags: EPH });
   const co = C.companies[order.companyId];
   if (!co || co.owner !== i.user.id) return i.reply({ embeds: [errEmbed('الشركة لم تعد مملوكة لك.')], flags: EPH });
+  if (co.factory?.paid !== true) return i.reply({ embeds: [errEmbed(`مصنع النفط غير مفعّل؛ يلزم إثبات دفع ${money(OIL_FACTORY_PRICE)}.`)], flags: EPH });
   if (action === 'co_oil_skip') {
     order.status = 'rejected'; order.closedAt = Date.now(); co.factory.nextOrderAt = Date.now(); save(db);
     const result = await i.update({ embeds: [ccard(['# __Order Rejected__', '## __تم رفض طلب التصدير__', LINE, `تم رفض طلب الدولة **${order.country || 'غير محددة'}**، ولم يتغير مخزون المصنع.`, `الكمية التي بقيت في المخزون: **${fmt(order.qty)} برميل**`, LINE].join('\n'))], components: [] });
@@ -592,7 +628,7 @@ function mineEmbed(db, g, u, idr) {
     const ind = indOf(c);
     const res = ind.resources.map(r => `${r.name}: ${fmt(c.inv.res[r.id]?.qty || 0)}`).join(' | ');
     const prod = ind.products.map(p => `${p.name}: ${fmt(c.inv.prod[p.id]?.qty || 0)}`).join(' | ');
-    const factoryLine = c.sector === 'oil' ? `\n**مصنع النفط:** ${money(c.factory?.purchasePrice || OIL_FACTORY_PRICE)} | إنتاج تلقائي: 100 برميل كل 5 دقائق | تكلفة الدفعة ${money(OIL_BATCH_COST)} | إجمالي الإنتاج ${fmt(c.factory?.totalProduced || c.made || 0)} برميل | طلبات التصدير ${fmt(c.factory?.ordersSent || 0)} | سعر البرميل الآن ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} (تكلفة 280 + ربح 20–30)` : '';
+    const factoryLine = c.sector === 'oil' ? `\n**مصنع النفط:** ${c.factory?.paid === true ? 'مدفوع ومفعّل' : 'غير مفعّل — لم يثبت دفع 500,000 ريال'} | ${c.factory?.paid === true ? 'إنتاج تلقائي: 100 برميل كل 5 دقائق' : 'الإنتاج وطلبات التصدير متوقفة'} | تكلفة الدفعة ${money(OIL_BATCH_COST)} | إجمالي الإنتاج ${fmt(c.factory?.totalProduced || c.made || 0)} برميل | طلبات التصدير ${fmt(c.factory?.ordersSent || 0)} | سعر البرميل الآن ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} (تكلفة 280 + ربح 20–30)` : '';
     fields.push({
       name: `${c.name} | ${ind.name}`,
       value: [`**الموارد:** ${res}`, `**المنتجات:** ${prod}${factoryLine}`,  `صنعت: **${fmt(c.made)}** | بعت: **${fmt(c.sold)}**`, `الإيرادات: **${money(c.revenue)}** | الربح: **${signed(Math.round(c.profit))}**`].join('\n'),
@@ -626,7 +662,8 @@ function companyManageEmbed(db, co) {
     const slot = co.inv.prod.crude;
     const next = Math.max(0, Number(co.factory?.nextProductionAt || 0) - Date.now());
     const status = co.factory?.lastProductionStatus === 'insufficient_funds' ? 'متوقف مؤقتاً: الرصيد لا يكفي لتكلفة الدفعة' : co.factory?.lastProductionStatus === 'account_unavailable' ? 'متوقف مؤقتاً: الحساب البنكي غير متاح' : 'يعمل تلقائياً';
-    lines.push(`**سعر المصنع:** ${money(OIL_FACTORY_PRICE)}`, `**حالة الإنتاج:** ${status}`, `**الإنتاج:** ${fmt(OIL_BARRELS_PER_BATCH)} برميل كل 5 دقائق`, `**تكلفة البرميل:** ${money(OIL_COST_PER_BARREL)}`, `**تكلفة كل دفعة:** ${money(OIL_BATCH_COST)}`, `**المخزون الجاهز:** ${fmt(slot?.qty || 0)} برميل`, `**إجمالي الإنتاج:** ${fmt(co.factory?.totalProduced || co.made || 0)} برميل`, `**السعر الحالي:** ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} للبرميل`, `**الربح المتوقع:** 20–30 ريالاً للبرميل`, `**الدفعة القادمة:** ${Math.ceil(next / 1000)} ثانية تقريباً`, `**طلبات التصدير:** ${fmt(co.factory?.ordersSent || 0)}`, LINE, 'الإنتاج يخصم 28,000 ريال من حسابك عند كل دفعة. طلبات التصدير تصل برسالة خاصة وتحتاج موافقتك.');
+    const paidText = co.factory?.paid === true ? 'مدفوع ومفعّل' : 'غير مفعّل — لم يتم إثبات دفع 500,000 ريال';
+    lines.push(`**سعر المصنع:** ${money(OIL_FACTORY_PRICE)}`, `**حالة الشراء:** ${paidText}`, `**حالة الإنتاج:** ${co.factory?.paid === true ? status : 'متوقف حتى إثبات شراء المصنع'}`, `**الإنتاج:** ${fmt(OIL_BARRELS_PER_BATCH)} برميل كل 5 دقائق`, `**تكلفة البرميل:** ${money(OIL_COST_PER_BARREL)}`, `**تكلفة كل دفعة:** ${money(OIL_BATCH_COST)}`, `**المخزون الجاهز:** ${fmt(slot?.qty || 0)} برميل`, `**إجمالي الإنتاج:** ${fmt(co.factory?.totalProduced || co.made || 0)} برميل`, `**السعر الحالي:** ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} للبرميل`, `**الربح المتوقع:** 20–30 ريالاً للبرميل`, `**الدفعة القادمة:** ${Math.ceil(next / 1000)} ثانية تقريباً`, `**طلبات التصدير:** ${fmt(co.factory?.ordersSent || 0)}`, LINE, 'الإنتاج يخصم 28,000 ريال من حسابك عند كل دفعة. كل طلب تصدير يرسل برسالة خاصة منفصلة، ويظل معلقًا وتُعاد محاولة إرساله إذا تعذر الخاص.');
   } else {
     const res = ind.resources.map(r => `${r.name}: ${fmt(co.inv.res[r.id]?.qty || 0)}`).join(' | ') || 'لا توجد موارد';
     const prod = ind.products.map(p => `${p.name}: ${fmt(co.inv.prod[p.id]?.qty || 0)}`).join(' | ');
