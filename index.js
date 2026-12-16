@@ -816,6 +816,7 @@ client.once(Events.ClientReady, async () => {
   bank.start(client); // فحص القروض المتأخرة والضرائب
   invest.start(client); // تسوية الاستثمارات
   companies.start(client); // نظام الشركات والمصانع والتصدير
+  rp.start(client); // تحديث رسالة فتح الرول تلقائياً
   setTimeout(autoBackup, 60 * 1000);
   setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {

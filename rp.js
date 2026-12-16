@@ -106,7 +106,7 @@ function explainFailure(status, raw) {
   if (code === 3002 || status === 422) return 'سيرفر ER:LC مقفل أو فاضي (ما فيه أحد داخله)';
   if (code === 4001 || status === 429) return 'الـ API يحدد عدد الطلبات، جرب بعد شوي';
   if (code === 1001 || code === 1002) return 'فيه مشكلة من جهة روبلوكس أو ER:LC، جرب بعد شوي';
-  if (code === 9998) return 'المفتاح ما عنده صلاحية على هذي البيانات';
+  if (code === 9998) return 'ER:LC يقول إن المصدر محظور على هذا المفتاح (9998)، تأكد إن المفتاح تبع نفس السيرفر اللي فاتحه الحين';
   if (code === 9999) return 'ER:LC حدّث الـ API وهذا الإصدار ما عاد يشتغل، لازم تحديث للكود';
   if (!Number.isFinite(code) && (status === 401 || status === 403)) {
     return `الطلب انرفض (HTTP ${status}) من غير رد من ER:LC، غالباً حماية الموقع حاجبة عنوان الاستضافة، مو غلط في المفتاح`;
@@ -115,30 +115,64 @@ function explainFailure(status, raw) {
   return `رد غير متوقع من الـ API (HTTP ${status}${Number.isFinite(code) ? `، كود ${code}` : ''})`;
 }
 
+const BASE = 'https://api.policeroleplay.community';
+// أخطاء ما ينفع معها نجرب مسار ثاني: مفتاح غلط، سيرفر مقفل، حد الطلبات
+const STOP_CODES = [2000, 2001, 2002, 2003, 2004, 3002, 4001];
+
+async function call(url, key) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const res = await fetch(url, { headers: { 'Server-Key': key, Accept: 'application/json' }, signal: ctl.signal });
+    const text = await res.text().catch(() => '');
+    let raw = null;
+    try { raw = JSON.parse(text); } catch {}
+    return { status: res.status, ok: res.ok && raw && typeof raw === 'object', raw, text };
+  } finally { clearTimeout(t); }
+}
+const stopHere = r => {
+  const code = Number(r.raw?.code ?? r.raw?.errorCode);
+  return r.status === 422 || r.status === 429 || STOP_CODES.includes(code);
+};
+const logFail = (tag, r) => console.error(`[DRF RP] ${tag}: HTTP ${r.status} | ${String(r.text).replace(/\s+/g, ' ').slice(0, 300)}`);
+
+async function fetchRaw(key) {
+  // 1) الإصدار 2 بكل البيانات
+  let r = await call(API_URL, key);
+  if (r.ok) return { raw: r.raw, src: 'v2' };
+  logFail('v2 كامل', r);
+  if (stopHere(r)) return { fail: r };
+  // 2) الإصدار 2 باللاعبين فقط
+  const r2 = await call(`${BASE}/v2/server?Players=true`, key);
+  if (r2.ok) { console.log('[DRF RP] اشتغل v2 باللاعبين فقط'); return { raw: r2.raw, src: 'v2-min' }; }
+  logFail('v2 لاعبين فقط', r2);
+  if (stopHere(r2)) return { fail: r2 };
+  // 3) الإصدار 1 (ثلاث طلبات)
+  const [sv, pl, jl] = await Promise.all([
+    call(`${BASE}/v1/server`, key), call(`${BASE}/v1/server/players`, key), call(`${BASE}/v1/server/joinlogs`, key),
+  ]);
+  if (sv.ok) {
+    console.log('[DRF RP] اشتغل v1');
+    const raw = { ...sv.raw, Players: Array.isArray(pl.raw) ? pl.raw : undefined, JoinLogs: Array.isArray(jl.raw) ? jl.raw : undefined };
+    return { raw, src: 'v1' };
+  }
+  logFail('v1', sv);
+  return { fail: r };
+}
+
 async function fetchServer(force) {
   const key = cleanKey(process.env.ERLC_API_KEY);
   if (!key) return { ok: false, reason: 'متغير ERLC_API_KEY مو موجود في Railway → Variables' };
   if (!force && cache.data && Date.now() - cache.at < 10000) return cache.data;
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 10000);
   try {
-    const res = await fetch(API_URL, { headers: { 'Server-Key': key, Accept: 'application/json' }, signal: ctl.signal });
-    const text = await res.text().catch(() => '');
-    let raw = null;
-    try { raw = JSON.parse(text); } catch {}
-    if (!res.ok || !raw || typeof raw !== 'object') {
-      // نطبع الرد الحقيقي في لوق Railway عشان تعرف السبب بالضبط (بدون المفتاح)
-      console.error(`[DRF RP] رد ER:LC API: HTTP ${res.status} | ${text.replace(/\s+/g, ' ').slice(0, 300)}`);
-      return { ok: false, reason: explainFailure(res.status, raw) };
-    }
-    const out = { ok: true, ...summarize(raw), raw };
+    const got = await fetchRaw(key);
+    if (got.fail) return { ok: false, reason: explainFailure(got.fail.status, got.fail.raw) };
+    const out = { ok: true, ...summarize(got.raw), raw: got.raw };
     cache = { at: Date.now(), data: out };
     return out;
   } catch (e) {
     console.error('[DRF RP] تعذر الاتصال بـ ER:LC API:', e?.message || e);
     return { ok: false, reason: e?.name === 'AbortError' ? 'الـ API تأخر وما رد' : 'ما قدرت أتصل بالـ API' };
-  } finally {
-    clearTimeout(t);
   }
 }
 
@@ -245,7 +279,7 @@ async function cmdOpen(i, client) {
   let data = d;
   if (!d.ok) {
     const name = process.env.ERLC_SERVER_NAME || null, code = process.env.ERLC_SERVER_CODE || null;
-    await notifyOwner(client, missingText(d.reason));
+    if (!name || !code) await notifyOwner(client, missingText(d.reason));
     if (!name && !code) {
       return i.editReply({ content: `ما قدرت أجيب بيانات السيرفر (${d.reason}).\nنبهت **مالك البوت** إن ناقص اسم السيرفر وكوده، والرول ما انفتح.` });
     }
@@ -256,7 +290,7 @@ async function cmdOpen(i, client) {
   try {
     const msg = await sendToChannel(i, { embeds: [openEmbed(data, i.user.tag)], files: [bannerFile('open')], components: [openMenu()] });
     const db = load(); const st = rpState(db, i.guild.id);
-    st.open = true; st.openedAt = Date.now(); st.openedBy = i.user.id; st.channelId = msg.channelId || i.channelId; st.messageId = msg.id;
+    st.open = true; st.openedAt = Date.now(); st.openedBy = i.user.id; st.openedByTag = i.user.tag; st.joined = {}; st.channelId = msg.channelId || i.channelId; st.messageId = msg.id;
     save(db);
     return i.editReply({ content: data.ok ? 'أبشر، انفتح الرول وانرسل الإعلان.' : `انفتح الرول، بس الإحصائيات مو متوفرة (${d.reason}).` });
   } catch (e) {
@@ -291,9 +325,12 @@ async function cmdClose(i, client) {
       if (e && e.Join === true && Number(e.Timestamp) * 1000 >= since) set.add(String(e.Player));
     }
     joined = set.size;
-    if (!set.size && d.current) joined = d.current; // ما فيه سجل دخول، نعتمد على المتواجدين الحين
-  } else if (d.ok) joined = d.current;
-  else await notifyOwner(client, missingText(d.reason));
+    if (!set.size) { const tr = Object.keys(st.joined || {}).length; joined = tr || d.current || 0; }
+  } else if (d.ok) { const tr = Object.keys(st.joined || {}).length; joined = tr || d.current; }
+  if (joined === null || (d.ok && !d.joinLogs && !d.current)) {
+    const tracked = Object.keys(st.joined || {}).length;
+    if (tracked) joined = tracked;
+  }
   try {
     await sendToChannel(i, { embeds: [closeEmbed(joined, i.user.tag)], files: [bannerFile('close')] });
     // نعطّل قائمة رسالة الفتح القديمة
@@ -315,7 +352,8 @@ async function openMenuPick(i, client) {
   if (v === 'refresh') {
     const d = await fetchServer(false);
     if (!d.ok) return i.reply({ content: `ما قدرت أحدّث: ${d.reason}`, flags: EPH });
-    return i.update({ embeds: [openEmbed(d, null)], components: [openMenu()] });
+    const st0 = rpState(load(), i.guild.id);
+    return i.update({ embeds: [openEmbed(d, st0.openedByTag || null)], components: [openMenu()] });
   }
   const d = await fetchServer(false);
   if (v === 'code') {
@@ -343,6 +381,48 @@ async function voteCount(i) {
   return i.reply({ content: n === null ? 'هذا التصويت منتهي.' : `عدد المصوتين للعب رول: **${n}**`, flags: EPH });
 }
 
+/* ===================== التحديث التلقائي ===================== */
+// طول ما الرول مفتوح، البوت يتابع السيرفر كل 20 ثانية ويحدّث رسالة الفتح لو تغير عدد اللاعبين أو العساكر أو المواطنين
+const POLL_MS = 20 * 1000;
+let polling = false, pollTimer = null;
+const lastSig = {};
+
+async function pollOpen(client) {
+  if (polling) return;
+  polling = true;
+  try {
+    const db = load();
+    const opened = Object.entries(db.rp || {}).filter(([, st]) => st && st.open && st.channelId && st.messageId);
+    if (!opened.length) return;
+    const d = await fetchServer(true);
+    if (!d.ok) return;
+    let dirty = false;
+    for (const [g, st] of opened) {
+      // نسجل كل لاعب شفناه، عشان عدد الداخلين يطلع صح عند القفل حتى لو سجل الدخول ما توفر
+      if (Array.isArray(d.raw?.Players)) {
+        st.joined ||= {};
+        for (const p of d.raw.Players) { const id = String(p?.Player || ''); if (id && !st.joined[id]) { st.joined[id] = 1; dirty = true; } }
+      }
+      const sig = JSON.stringify([d.name, d.code, d.current, d.max, d.inMap, d.staffOnline, d.police, d.civilians]);
+      if (lastSig[g] === sig) continue;
+      try {
+        const ch = await client.channels.fetch(st.channelId);
+        const m = await ch.messages.fetch(st.messageId);
+        await m.edit({ embeds: [openEmbed(d, st.openedByTag || null)], components: [openMenu()] });
+        lastSig[g] = sig;
+      } catch (e) {
+        if (e?.code === 10008 || e?.code === 10003) { st.messageId = null; dirty = true; } // الرسالة أو الروم انحذف
+        else console.error('[DRF RP] تعذر تحديث رسالة الرول:', e?.message || e);
+      }
+    }
+    if (dirty) save(db);
+  } finally { polling = false; }
+}
+function start(client) {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => pollOpen(client).catch(e => console.error('[DRF RP] خطأ التحديث التلقائي:', e?.message || e)), POLL_MS);
+}
+
 /* ===================== الموجّه ===================== */
 async function handle(i, client) {
   try {
@@ -368,4 +448,4 @@ async function handle(i, client) {
   return false;
 }
 
-module.exports = { commands, handle, _t: { summarize, fetchServer, bannerPng, openEmbed, voteEmbed, closeEmbed } };
+module.exports = { commands, handle, start, _t: { summarize, fetchServer, bannerPng, openEmbed, voteEmbed, closeEmbed } };
