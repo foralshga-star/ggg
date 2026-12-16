@@ -26,13 +26,14 @@ const trading = require('./trading');
 const invest = require('./invest');
 const companies = require('./companies');
 const rp = require('./rp');
+const adminPoints = require('./admin_points');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
 /* ===================== الكلاينت ===================== */
 const client = new Client({
   // أوامر السلاش تعمل عبر Guilds، والخاص مطلوب لرسائل التقديم والتنبيهات.
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages, GatewayIntentBits.GuildMessages],
   partials: [Partials.Channel, Partials.Message],
 });
 
@@ -62,7 +63,7 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands).concat(companies.commands).concat(rp.commands);
+].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands).concat(companies.commands).concat(rp.commands).concat(adminPoints.commands);
 
 /* ===================== واجهات ===================== */
 function panelRow() {
@@ -486,6 +487,7 @@ const mainHandler = async interaction => {
     if (await invest.handle(interaction, client)) return;
     if (await companies.handle(interaction, client)) return;
     if (await rp.handle(interaction, client)) return;
+    if (await adminPoints.handle(interaction, client)) return;
     if (await activation.handle(interaction, client)) return;
 
     /* ---- أوامر سلاش ---- */
@@ -852,6 +854,8 @@ client.on(Events.MessageCreate, async message => {
   } catch (e) { console.error('أمر المالك:', e.message); }
 });
 
+client.on(Events.MessageCreate, message => adminPoints.onMessage(message));
+
 client.on(Events.Error, e => console.error('client error:', e));
 client.on(Events.ShardError, e => console.error('shard error:', e));
 
@@ -865,6 +869,7 @@ client.once(Events.ClientReady, async () => {
   invest.start(client); // تسوية الاستثمارات
   companies.start(client); // نظام الشركات والمصانع والتصدير
   rp.start(client); // تحديث رسالة فتح الرول تلقائياً
+  adminPoints.start(client); // نقاط الإدارة والترقيات التلقائية
   setTimeout(autoBackup, 60 * 1000);
   setInterval(autoBackup, 60 * 60 * 1000); // يفحص كل ساعة ويرسل مرة باليوم
   try {
