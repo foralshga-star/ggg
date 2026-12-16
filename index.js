@@ -286,6 +286,40 @@ async function startCreation(user, guild) {
   if (db.chars[key(guild.id, user.id)]) return { ok: false, msg: 'عندك شخصية موجودة (أو قيد المراجعة). احذفها أول إذا تبي تسوي جديدة.' };
   if (activeSessions.has(user.id)) return { ok: false, msg: 'عندك عملية إنشاء شغالة بالخاص، كملها أول.' };
 
+  // افحص روم المراجعة وصلاحيات البوت قبل بدء الأسئلة حتى لا يضيع وقت العضو.
+  let reviewChannel;
+  try {
+    reviewChannel = await guild.channels.fetch(settings.reviewChannel);
+  } catch (e) {
+    console.error(`[CHARACTER] تعذر جلب روم المراجعة ${settings.reviewChannel}:`, e?.stack || e);
+    return { ok: false, msg: 'ما قدرت أوصل لروم المراجعة المحفوظ. الإدارة تتأكد أن الروم موجود وأن البوت يقدر يشوفه، ثم تعيد إعداد روم القبول والرفض.' };
+  }
+  if (!reviewChannel || !reviewChannel.isTextBased?.() || typeof reviewChannel.send !== 'function') {
+    return { ok: false, msg: 'روم المراجعة المحفوظ غير موجود أو ليس رومًا نصيًا. خلي الإدارة تعيد إعداد روم القبول والرفض.' };
+  }
+  let botMember;
+  try { botMember = guild.members.me || await guild.members.fetch(client.user.id); }
+  catch (e) {
+    console.error('[CHARACTER] تعذر جلب عضوية البوت في السيرفر:', e?.stack || e);
+    return { ok: false, msg: 'تعذر التحقق من صلاحيات البوت في السيرفر. كلم الإدارة.' };
+  }
+  const channelPerms = reviewChannel.permissionsFor(botMember);
+  const requiredPerms = [
+    [PermissionFlagsBits.ViewChannel, 'View Channel (عرض القناة)'],
+    [PermissionFlagsBits.SendMessages, 'Send Messages (إرسال الرسائل)'],
+    [PermissionFlagsBits.EmbedLinks, 'Embed Links (إرفاق التضمينات)'],
+    [PermissionFlagsBits.AttachFiles, 'Attach Files (إرفاق الصور)'],
+  ];
+  const missingPerms = !channelPerms
+    ? requiredPerms.map(([, label]) => label)
+    : requiredPerms.filter(([flag]) => !channelPerms.has(flag)).map(([, label]) => label);
+  if (missingPerms.length) {
+    console.warn(`[CHARACTER] صلاحيات ناقصة في روم ${reviewChannel.id}: ${missingPerms.join(', ')}`);
+    return { ok: false, msg: `ما أقدر أبدأ طلبك لأن البوت تنقصه صلاحيات في روم المراجعة ${reviewChannel}.
+الصلاحيات المطلوبة: ${missingPerms.join('، ')}.
+أرسل هذه الرسالة للإدارة لتعديل صلاحيات البوت في الروم.` };
+  }
+
   let dm;
   try {
     dm = await user.createDM();
@@ -297,8 +331,11 @@ async function startCreation(user, guild) {
   activeSessions.add(user.id);
   runQuestions(user, guild, dm)
     .catch(async e => {
-      console.error('خطأ في إنشاء الشخصية:', e);
-      await dm.send('صار خطأ أثناء إرسال تقديمك لروم المراجعة (غالباً البوت ما عنده صلاحية بالروم). كلم الإدارة.').catch(() => {});
+      console.error('[CHARACTER] خطأ في إنشاء الشخصية:', e?.stack || e);
+      const detail = String(e?.message || 'UNKNOWN_ERROR').slice(0, 1200);
+      await dm.send(`تعذر إرسال طلبك.
+**التفاصيل:** ${detail}
+أرسل هذه الرسالة للإدارة مع وقت المحاولة.`).catch(() => {});
     })
     .finally(() => activeSessions.delete(user.id));
   return { ok: true, msg: 'تم إرسال الأسئلة لك بالخاص، شيك على رسائلك.' };
@@ -408,15 +445,26 @@ async function runQuestions(user, guild, dm) {
   const db = load();
   const settings = db.settings[guild.id];
   const channel = await guild.channels.fetch(settings.reviewChannel);
+  if (!channel || !channel.isTextBased?.() || typeof channel.send !== 'function') {
+    throw new Error('روم المراجعة لم يعد متاحًا أو ليس رومًا نصيًا.');
+  }
 
   // التقديم: إمبيد + سلكت مينو (قبول / رفض / إعادة اختيار) وبس
   const rec = { userId: user.id, guildId: guild.id, name, age, birth, ambition, birthplace, roblox, status: 'pending', reviewMessageId: null };
-  const sent = await channel.send({
-    ...REVIEW_PING, // منشن للإدارة
-    embeds: [charEmbed(rec)],
-    files: [new AttachmentBuilder(imgPath(guild.id, user.id), { name: 'character.png' })],
-    components: [reviewRow(user.id)],
-  });
+  let sent;
+  try {
+    sent = await channel.send({
+      ...REVIEW_PING, // منشن للإدارة
+      embeds: [charEmbed(rec)],
+      files: [new AttachmentBuilder(imgPath(guild.id, user.id), { name: 'character.png' })],
+      components: [reviewRow(user.id)],
+    });
+  } catch (e) {
+    const missing = e?.code === 50013 || /missing permissions|missing access/i.test(e?.message || '');
+    throw new Error(missing
+      ? `Discord رفض إرسال الطلب في روم ${channel.id}: Missing Permissions (50013). راجع صلاحيات View Channel وSend Messages وEmbed Links وAttach Files.`
+      : `فشل إرسال الطلب في روم ${channel.id}: ${e?.message || e}`);
+  }
   rec.reviewMessageId = sent.id;
   const fresh = load();
   fresh.chars[key(guild.id, user.id)] = rec;
