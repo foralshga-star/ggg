@@ -25,6 +25,7 @@ const activation = require('./activation');
 const trading = require('./trading');
 const invest = require('./invest');
 const companies = require('./companies');
+const rp = require('./rp');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
@@ -61,7 +62,7 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands).concat(companies.commands);
+].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands).concat(companies.commands).concat(rp.commands);
 
 /* ===================== واجهات ===================== */
 function panelRow() {
@@ -436,6 +437,7 @@ const mainHandler = async interaction => {
     if (await trading.handle(interaction, client)) return;
     if (await invest.handle(interaction, client)) return;
     if (await companies.handle(interaction, client)) return;
+    if (await rp.handle(interaction, client)) return;
     if (await activation.handle(interaction, client)) return;
 
     /* ---- أوامر سلاش ---- */

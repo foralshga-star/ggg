@@ -1073,8 +1073,11 @@ async function handleModal(i, client) {
   if (id.startsWith('co_name:')) {
     const r = opCreate(g, u, id.split(':')[1], i.fields.getTextInputValue('name'));
     if (r.error) return i.editReply({ embeds: [errEmbed(r.error)] });
-    await i.editReply({ embeds: [ccard([`# __Company Created__`, `## __تم إنشاء شركتك__`, LINE, `تم إنشاء شركة **${r.co.name}** في قطاع **${r.ind.name}**.`,
-      `مصنع النفط تكلفته ${money(OIL_FACTORY_PRICE)}. ينتج تلقائياً 100 برميل جاهز كل 5 دقائق. تكلفة البرميل ${money(OIL_COST_PER_BARREL)}، وسعر السوق 300–310 ريال، بصافي ربح 20–30 ريالاً للبرميل. تكلفة كل دفعة إنتاج ${money(OIL_BATCH_COST)} وتُخصم من حسابك البنكي. طلبات التصدير تصلك برسالة خاصة وتحتاج موافقتك.`, LINE].join('\n'))] });
+    const sector = id.split(':')[1];
+    const note = sector === 'oil'
+      ? `مصنع النفط تكلفته ${money(OIL_FACTORY_PRICE)}. ينتج تلقائياً 100 برميل جاهز كل 5 دقائق. تكلفة البرميل ${money(OIL_COST_PER_BARREL)}، وسعر السوق 300–310 ريال، بصافي ربح 20–30 ريالاً للبرميل. تكلفة كل دفعة إنتاج ${money(OIL_BATCH_COST)} وتُخصم من حسابك البنكي. طلبات التصدير تصلك برسالة خاصة وتحتاج موافقتك.`
+      : `ابدأ بـ **شراء الموارد** (${r.ind.resources.map(x => x.name).join('، ')})، ثم **صنّع** (${r.ind.products.slice(0, 4).map(x => x.name).join('، ')}${r.ind.products.length > 4 ? ' وغيرها' : ''})، وبعدها **بيع** المنتجات بسعر السوق أو انقل ملكيتها للاعب ثاني. كل هذا من **شركاتي** ← اختر شركتك.${['cars', 'estate'].includes(sector) ? '\nويوصلك لكل وحدة تصنّعها **وثيقة إثبات ملكية** بالخاص.' : ''}`;
+    await i.editReply({ embeds: [ccard([`# __Company Created__`, `## __تم إنشاء شركتك__`, LINE, `تم إنشاء شركة **${r.co.name}** في قطاع **${r.ind.name}**.`, note, LINE].join('\n'))] });
     return blog(i.guild, 'شركات | شركة جديدة', [{ name: 'المستثمر', value: `<@${u}>\n${r.idr.name}`, inline: true }, { name: 'الشركة', value: `${r.co.name} | ${r.ind.name}`, inline: true }]);
   }
 
