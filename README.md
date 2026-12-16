@@ -36,3 +36,7 @@ Discord bot project (discord.js v14).
 - Never commit `.env` or a real bot token to GitHub.
 - Users must allow DMs to receive identity questions, export requests and transfer offers.
 - The bot needs the required channel, role and message permissions in Discord.
+
+
+### إعداد الترقيات التلقائية
+استخدم `/تعيين-رتب-تلقائية` ثم اختر الرتبة من قائمة الرتب الظاهرة، وبعدها أدخل عدد النقاط المطلوب في النافذة. كرر الأمر لإضافة رتب أخرى حتى 10 رتب. لا تحتاج إلى نسخ ID الرتبة أو كتابته يدويًا.

@@ -1,6 +1,6 @@
 const {
   SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder,
-  ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits,
+  ModalBuilder, TextInputBuilder, TextInputStyle, MessageFlags, PermissionFlagsBits, RoleSelectMenuBuilder,
 } = require('discord.js');
 const { load, save } = require('./store');
 
@@ -194,9 +194,21 @@ async function handle(interaction, client) {
       if (!isManager(interaction.member)) {
         await interaction.reply({ content: 'هذا الأمر لمدير السيرفر فقط.', flags: MessageFlags.Ephemeral }); return true;
       }
-      await interaction.showModal(modal('ap:ranks', 'إعداد الترقيات التلقائية', [
-        { id: 'ranks', label: 'رتبة ID أو منشن | النقاط (سطر لكل رتبة)', paragraph: true, maxLength: 4000, placeholder: '<@&123456789012345678> | 100\n<@&234567890123456789> | 250' },
-      ]));
+      const db = load(), g = guildData(db, guildId);
+      if (g.ranks.length >= 10) {
+        await interaction.reply({ content: 'وصلت للحد الأقصى: 10 رتب. احذف إعدادات الرتب الحالية قبل إضافة المزيد.', flags: MessageFlags.Ephemeral });
+        return true;
+      }
+      const rolePicker = new ActionRowBuilder().addComponents(
+        new RoleSelectMenuBuilder()
+          .setCustomId('ap:rankrole')
+          .setPlaceholder('اختر الرتبة الإدارية من القائمة')
+          .setMinValues(1).setMaxValues(1)
+      );
+      await interaction.reply({
+        embeds: [embed('إعداد الترقيات التلقائية', `اختر الرتبة من القائمة، ثم أدخل عدد النقاط المطلوبة لها.\n\n**الرتب المحددة:** ${g.ranks.length}/10\n${g.ranks.length ? g.ranks.map((r,i) => `${i+1}. <@&${r.roleId}> — ${r.points} نقطة`).join('\n') : 'لم تتم إضافة رتب بعد.'}`)],
+        components: [rolePicker], flags: MessageFlags.Ephemeral,
+      });
       return true;
     }
     if (interaction.commandName === 'تحكم-إداري') {
@@ -256,6 +268,19 @@ async function handle(interaction, client) {
       return true;
     }
   }
+  if (interaction.isRoleSelectMenu() && interaction.customId === 'ap:rankrole') {
+    if (!isManager(interaction.member)) { await interaction.reply({ content: 'غير مصرح لك.', flags: MessageFlags.Ephemeral }); return true; }
+    const roleId = interaction.values[0];
+    const role = await interaction.guild.roles.fetch(roleId).catch(() => null);
+    if (!role) { await interaction.reply({ content: 'تعذر العثور على الرتبة المختارة.', flags: MessageFlags.Ephemeral }); return true; }
+    const db = load(), g = guildData(db, guildId);
+    if (g.ranks.length >= 10) { await interaction.reply({ content: 'وصلت للحد الأقصى: 10 رتب.', flags: MessageFlags.Ephemeral }); return true; }
+    if (g.ranks.some(r => r.roleId === roleId)) { await interaction.reply({ content: 'هذه الرتبة مضافة مسبقًا.', flags: MessageFlags.Ephemeral }); return true; }
+    await interaction.showModal(modal(`ap:rankpoints:${roleId}`, 'تحديد نقاط الترقية', [
+      { id: 'points', label: 'كم نقطة تحتاج هذه الرتبة؟', maxLength: 9, placeholder: 'مثال: 100' },
+    ]));
+    return true;
+  }
   if (interaction.isStringSelectMenu() && interaction.customId === 'ap:control') {
     if (!isManager(interaction.member)) { await interaction.reply({ content: 'غير مصرح لك باستخدام لوحة التحكم.', flags: MessageFlags.Ephemeral }); return true; }
     const choice = interaction.values[0];
@@ -287,25 +312,24 @@ async function handle(interaction, client) {
     await interaction.reply({ embeds: [embed('تم تسجيل الدخول الإداري', `**الاسم:** ${adminName}\n**الرتبة:** ${adminRank}\n**مكافأة الدخول:** 5 نقاط\n**رصيدك:** ${u.points} نقطة`)], flags: MessageFlags.Ephemeral });
     return true;
   }
-  if (interaction.type === 5 && interaction.customId === 'ap:ranks') {
+  if (interaction.type === 5 && interaction.customId.startsWith('ap:rankpoints:')) {
     if (!isManager(interaction.member)) { await interaction.reply({ content: 'غير مصرح لك.', flags: MessageFlags.Ephemeral }); return true; }
-    const raw = interaction.fields.getTextInputValue('ranks');
-    const parsed = [];
-    for (const line of raw.split(/\r?\n/).map(x => x.trim()).filter(Boolean)) {
-      const match = line.match(/^(?:<@&)?(\d{15,25})>?\s*\|\s*(\d{1,9})$/);
-      if (!match) { await interaction.reply({ content: `صيغة غير صحيحة: ${line}\nاكتب: منشن الرتبة | النقاط`, flags: MessageFlags.Ephemeral }); return true; }
-      const roleId = match[1], points = Number(match[2]);
-      if (points < 1 || parsed.some(r => r.roleId === roleId || r.points === points)) { await interaction.reply({ content: 'لا تكرر الرتبة أو عدد النقاط، ويجب أن تكون النقاط أكبر من صفر.', flags: MessageFlags.Ephemeral }); return true; }
-      const role = await interaction.guild.roles.fetch(roleId).catch(() => null);
-      if (!role) { await interaction.reply({ content: `لم أجد الرتبة ذات المعرف ${roleId}.`, flags: MessageFlags.Ephemeral }); return true; }
-      parsed.push({ roleId, points, name: role.name });
+    const roleId = interaction.customId.split(':')[2];
+    const pointsRaw = interaction.fields.getTextInputValue('points').trim();
+    const points = Number(pointsRaw);
+    if (!/^\d+$/.test(pointsRaw) || !Number.isSafeInteger(points) || points < 1 || points > 100000000) {
+      await interaction.reply({ content: 'أدخل عدد نقاط صحيحًا أكبر من صفر.', flags: MessageFlags.Ephemeral }); return true;
     }
-    if (!parsed.length || parsed.length > 10) { await interaction.reply({ content: 'أدخل من رتبة واحدة إلى 10 رتب.', flags: MessageFlags.Ephemeral }); return true; }
-    parsed.sort((a,b) => a.points-b.points);
+    const role = await interaction.guild.roles.fetch(roleId).catch(() => null);
+    if (!role) { await interaction.reply({ content: 'الرتبة المختارة لم تعد موجودة.', flags: MessageFlags.Ephemeral }); return true; }
     const db = load(), g = guildData(db, guildId);
-    g.ranks = parsed;
+    if (g.ranks.length >= 10) { await interaction.reply({ content: 'وصلت للحد الأقصى: 10 رتب.', flags: MessageFlags.Ephemeral }); return true; }
+    if (g.ranks.some(r => r.roleId === roleId)) { await interaction.reply({ content: 'هذه الرتبة مضافة مسبقًا.', flags: MessageFlags.Ephemeral }); return true; }
+    if (g.ranks.some(r => Number(r.points) === points)) { await interaction.reply({ content: 'هذا العدد من النقاط مستخدم لرتبة أخرى. اختر عددًا مختلفًا.', flags: MessageFlags.Ephemeral }); return true; }
+    g.ranks.push({ roleId, points, name: role.name });
+    g.ranks.sort((a,b) => a.points-b.points);
     saveDb(db);
-    await interaction.reply({ embeds: [embed('تم حفظ الترقيات التلقائية', parsed.map((r,i) => `${i+1}. <@&${r.roleId}> — **${r.points} نقطة**`).join('\n'))], flags: MessageFlags.Ephemeral });
+    await interaction.reply({ embeds: [embed('تمت إضافة رتبة تلقائية', `**الرتبة:** <@&${roleId}>\n**النقاط المطلوبة:** ${points}\n**عدد الرتب المحددة:** ${g.ranks.length}/10\n\n${g.ranks.map((r,i) => `${i+1}. <@&${r.roleId}> — **${r.points} نقطة**`).join('\n')}`)], flags: MessageFlags.Ephemeral });
     return true;
   }
   if (interaction.type === 5 && interaction.customId.startsWith('ap:manage:')) {
