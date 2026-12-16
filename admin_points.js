@@ -187,7 +187,7 @@ async function handle(interaction, client) {
         await interaction.reply({ content: 'هذا النظام مخصص للإداريين فقط.', flags: MessageFlags.Ephemeral });
         return true;
       }
-      await interaction.reply({ embeds: [embed('نظام نقاط الإدارة', 'اختر الخدمة المطلوبة من القائمة.\n\n**احتساب النقاط**\n• تسجيل الدخول: 5 نقاط، مرة كل 6 ساعات.\n• كل 10 دقائق: 5 نقاط عند إرسال 3 رسائل على الأقل خلال الفترة.\n• كل 10 رسائل: نقطة إضافية.\n• ساعة دون رسائل: تسجيل خروج تلقائي.\n• بعد تسجيل الخروج، يلزم انتظار 30 دقيقة قبل تسجيل الدخول مجددًا.')], components: [panel()], flags: MessageFlags.Ephemeral });
+      await interaction.reply({ embeds: [embed('نظام نقاط الإدارة', 'اختر الخدمة المطلوبة من القائمة.\n\n**احتساب النقاط**\n• تسجيل الدخول: 5 نقاط، مرة كل 6 ساعات.\n• كل 10 دقائق: 5 نقاط عند إرسال 3 رسائل على الأقل خلال الفترة.\n• كل 10 رسائل: نقطة إضافية.\n• ساعة دون رسائل: تسجيل خروج تلقائي.\n• بعد تسجيل الخروج، يلزم انتظار 30 دقيقة قبل تسجيل الدخول مجددًا.')], components: [panel()] });
       return true;
     }
     if (interaction.commandName === 'تعيين-رتب-تلقائية') {
@@ -203,7 +203,7 @@ async function handle(interaction, client) {
       if (!isManager(interaction.member)) {
         await interaction.reply({ content: 'هذا الأمر لمدير السيرفر فقط.', flags: MessageFlags.Ephemeral }); return true;
       }
-      await interaction.reply({ embeds: [embed('لوحة التحكم الإداري', 'اختر عملية لإدارة نقاط أحد الإداريين.')], components: [controlPanel()], flags: MessageFlags.Ephemeral });
+      await interaction.reply({ embeds: [embed('لوحة التحكم الإداري', 'اختر عملية لإدارة نقاط أحد الإداريين.')], components: [controlPanel()] });
       return true;
     }
   }
