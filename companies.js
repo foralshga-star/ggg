@@ -786,12 +786,12 @@ async function handleMenu(i) {
       const key = it.co.id + it.p.id; if (seen.has(key) || fields.length >= 24) continue; seen.add(key);
       fields.push({ name: `${it.p.name} · ${it.co.sector === 'cars' ? 'سيارة' : 'عقار'}`, value: `مصنّع في **${it.co.name}**\nالكمية: **${fmt(it.qty)}**\nتكلفة الوحدة: **${money(Math.round((Number(it.slot.cost) || 0) / (Number(it.slot.qty) || 1)))}**`, inline: true });
     }
-    const note = files.length < shown.length ? '\n⚠️ تعذر رسم بعض الوثائق، جرّب مرة ثانية.' : '';
+    const note = files.length < shown.length ? '\nما قدرت أرسم بعض الوثائق، جرب مرة ثانية.' : '';
     const more = items.length > shown.length ? `\n(نعرض أول ${shown.length} من ${items.length})` : '';
     return i.editReply({
       embeds: [ccard(['# __My Assets__', '## __أصولي المسجلة__', LINE, `عدد سياراتك وعقاراتك: **${items.length}**\nوثائق إثبات الملكية مرفقة تحت.${more}${note}`, LINE].join('\n'), fields)],
       files,
-      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('co_deeds').setLabel('إرسال الوثائق للخاص').setEmoji('📩').setStyle(ButtonStyle.Secondary))],
+      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('co_deeds').setLabel('إرسال الوثائق للخاص').setStyle(ButtonStyle.Secondary))],
     });
   }
 
@@ -954,7 +954,7 @@ async function buildDeedPng(db, asset) {
 async function sendDeed(user, db, asset, text) {
   const png = await buildDeedPng(db, asset);
   const file = new AttachmentBuilder(png, { name: `deed-${asset.id}.png` });
-  await user.send({ content: text || `📜 **وثيقة إثبات ملكية** — ${asset.name}`, files: [file] });
+  await user.send({ content: text || `**وثيقة إثبات ملكية** — ${asset.name}`, files: [file] });
   return file;
 }
 
@@ -995,7 +995,7 @@ async function handleDeeds(i) {
   for (const it of items.slice(0, DEED_MAX)) {
     try {
       const file = new AttachmentBuilder(await renderDeedItem(db, it), { name: `deed-${ok + 1}.png` });
-      await i.user.send({ content: `📜 **وثيقة إثبات ملكية** — ${it.type === 'asset' ? it.a.name : it.p.name}`, files: [file] });
+      await i.user.send({ content: `**وثيقة إثبات ملكية** — ${it.type === 'asset' ? it.a.name : it.p.name}`, files: [file] });
       ok++;
     } catch (e) { console.error('[DRF DEED] فشل إرسال وثيقة للخاص:', e); if (ok === 0) break; }
   }
@@ -1044,7 +1044,7 @@ async function handleTransferButton(i) {
   save(db);
   await i.update({ content: `تم قبول العرض وإتمام الدفع. أصبحت ملكية **${offer.name}** باسمك. رقم العملية: ${ref}`, embeds: [], components: [] });
   try {
-    await sendDeed(i.user, db, assetRecord, `📜 **مبروك! وثيقة إثبات ملكية ${assetRecord.kind}** — ${assetRecord.name}\nرقم العملية: ${ref}`);
+    await sendDeed(i.user, db, assetRecord, `**مبروك! وثيقة إثبات ملكية ${assetRecord.kind}** — ${assetRecord.name}\nرقم العملية: ${ref}`);
   } catch (e) {
     console.error('[DRF DEED] فشل إرسال وثيقة الشراء:', e);
     try { await i.followUp({ content: 'تمت الملكية، لكن ما قدرت أرسل لك الوثيقة بالخاص. افتح الرسائل الخاصة، وبعدها اضغط **أصولي** ثم **إصدار وثائق الملكية**.', flags: EPH }); } catch {}
@@ -1101,7 +1101,7 @@ async function handleModal(i, client) {
         const slot = r.co.inv.prod[r.p.id], first = Math.max(1, r.stock - r.qty + 1), last = Math.max(first, Math.min(r.stock, first + 2));
         for (let n = first; n <= last; n++) {
           const png = await unitDeedPng(r.co, r.p, slot, n, r.idr);
-          await i.user.send({ content: `📜 **وثيقة إثبات ملكية ${r.co.sector === 'cars' ? 'سيارة' : 'عقار'}** — ${r.p.name}`, files: [new AttachmentBuilder(png, { name: `deed-${r.co.id}-${r.p.id}-${n}.png` })] });
+          await i.user.send({ content: `**وثيقة إثبات ملكية ${r.co.sector === 'cars' ? 'سيارة' : 'عقار'}** — ${r.p.name}`, files: [new AttachmentBuilder(png, { name: `deed-${r.co.id}-${r.p.id}-${n}.png` })] });
         }
       } catch (e) {
         console.error('[DRF DEED] فشل إرسال وثيقة التصنيع:', e);

@@ -19,9 +19,9 @@ const API_URL = 'https://api.policeroleplay.community/v2/server?Players=true&Sta
 const mk = (name, desc) => new SlashCommandBuilder().setName(name).setDescription(desc)
   .setDefaultMemberPermissions(PermissionFlagsBits.Administrator).setDMPermission(false);
 const commands = [
-  mk('فتح-رول', 'فتح الرول وإرسال إعلان مع معلومات السيرفر (ER:LC)'),
+  mk('فتح-رول', 'فتح الرول وإعلانه مع معلومات السيرفر (ER:LC)'),
   mk('قفل-رول', 'قفل الرول وإرسال الشكر مع عدد اللي دخلوا'),
-  mk('تصويت-رول', 'فتح تصويت للعب رول'),
+  mk('تصويت-رول', 'فتح تصويت: مين يبي يلعب رول؟'),
 ].map(c => c.toJSON());
 
 function canManage(i) {
@@ -85,30 +85,60 @@ const bannerFile = kind => new AttachmentBuilder(bannerPng(kind), { name: `rp-${
 /* ===================== ER:LC API ===================== */
 let cache = { at: 0, data: null };
 
+// ينظف المفتاح: يشيل المسافات وعلامات التنصيص وكلمة Server-Key لو انلصقت مع المفتاح بالغلط
+function cleanKey(v) {
+  let k = String(v || '');
+  for (let n = 0; n < 3; n++) {
+    k = k.trim()
+      .replace(/^["'`]+|["'`]+$/g, '')
+      .replace(/^(server-?key|authorization)\s*[:=]\s*/i, '');
+  }
+  return k.replace(/\s+/g, '');
+}
+
+// يحدد السبب الحقيقي من رد الـ API بدل ما كل شي يطلع "المفتاح غلط"
+function explainFailure(status, raw) {
+  const code = Number(raw?.code ?? raw?.errorCode);
+  if (code === 2000) return 'المفتاح ما انرسل مع الطلب';
+  if (code === 2001) return 'صيغة المفتاح غلط، انسخه من إعدادات السيرفر بدون مسافات ولا علامات تنصيص';
+  if (code === 2002) return 'المفتاح منتهي أو مو تبع هذا السيرفر، اسحب مفتاح جديد من إعدادات السيرفر';
+  if (code === 2003 || code === 2004) return 'المفتاح محظور أو مو مقبول من ER:LC';
+  if (code === 3002 || status === 422) return 'سيرفر ER:LC مقفل أو فاضي (ما فيه أحد داخله)';
+  if (code === 4001 || status === 429) return 'الـ API يحدد عدد الطلبات، جرب بعد شوي';
+  if (code === 1001 || code === 1002) return 'فيه مشكلة من جهة روبلوكس أو ER:LC، جرب بعد شوي';
+  if (code === 9998) return 'المفتاح ما عنده صلاحية على هذي البيانات';
+  if (code === 9999) return 'ER:LC حدّث الـ API وهذا الإصدار ما عاد يشتغل، لازم تحديث للكود';
+  if (!Number.isFinite(code) && (status === 401 || status === 403)) {
+    return `الطلب انرفض (HTTP ${status}) من غير رد من ER:LC، غالباً حماية الموقع حاجبة عنوان الاستضافة، مو غلط في المفتاح`;
+  }
+  if (status === 401 || status === 403) return `الـ API رفض الطلب (HTTP ${status}، كود ${show(Number.isFinite(code) ? code : null)})`;
+  return `رد غير متوقع من الـ API (HTTP ${status}${Number.isFinite(code) ? `، كود ${code}` : ''})`;
+}
+
 async function fetchServer(force) {
-  const key = String(process.env.ERLC_API_KEY || '').trim();
-  if (!key) return { ok: false, reason: 'متغير ERLC_API_KEY غير موجود في Railway → Variables' };
+  const key = cleanKey(process.env.ERLC_API_KEY);
+  if (!key) return { ok: false, reason: 'متغير ERLC_API_KEY مو موجود في Railway → Variables' };
   if (!force && cache.data && Date.now() - cache.at < 10000) return cache.data;
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 10000);
   try {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 10000);
     const res = await fetch(API_URL, { headers: { 'Server-Key': key, Accept: 'application/json' }, signal: ctl.signal });
-    clearTimeout(t);
+    const text = await res.text().catch(() => '');
     let raw = null;
-    try { raw = await res.json(); } catch {}
+    try { raw = JSON.parse(text); } catch {}
     if (!res.ok || !raw || typeof raw !== 'object') {
-      const code = raw?.code ?? raw?.errorCode;
-      const why = res.status === 401 || res.status === 403 || code === 2002 ? 'مفتاح الـ API غير صحيح'
-        : res.status === 429 ? 'الـ API يحدّد عدد الطلبات، جرّب بعد شوي'
-          : res.status === 422 || code === 3002 ? 'سيرفر ER:LC مقفل أو فاضي (ما فيه أحد داخله)'
-            : `رد غير متوقع من الـ API (HTTP ${res.status})`;
-      return { ok: false, reason: why };
+      // نطبع الرد الحقيقي في لوق Railway عشان تعرف السبب بالضبط (بدون المفتاح)
+      console.error(`[DRF RP] رد ER:LC API: HTTP ${res.status} | ${text.replace(/\s+/g, ' ').slice(0, 300)}`);
+      return { ok: false, reason: explainFailure(res.status, raw) };
     }
     const out = { ok: true, ...summarize(raw), raw };
     cache = { at: Date.now(), data: out };
     return out;
   } catch (e) {
-    return { ok: false, reason: e?.name === 'AbortError' ? 'الـ API ما رد بالوقت المحدد' : 'تعذر الاتصال بالـ API' };
+    console.error('[DRF RP] تعذر الاتصال بـ ER:LC API:', e?.message || e);
+    return { ok: false, reason: e?.name === 'AbortError' ? 'الـ API تأخر وما رد' : 'ما قدرت أتصل بالـ API' };
+  } finally {
+    clearTimeout(t);
   }
 }
 
@@ -146,9 +176,9 @@ async function notifyOwner(client, text) {
     if (user?.send) await user.send(text);
   } catch (e) { console.error('[DRF RP] تعذر تنبيه مالك البوت:', e?.message || e); }
 }
-const missingText = reason => '⚠️ **نظام الرول (ER:LC)** — ناقص **اسم السيرفر** و**كود السيرفر**.\n'
+const missingText = reason => '**نظام الرول (ER:LC)**: ناقصني **اسم السيرفر** و**كود السيرفر**.\n'
   + `السبب: ${reason}\n`
-  + 'الحل: أضف في Railway → Variables المتغير `ERLC_API_KEY` (مفتاح السيرفر)، أو ضع `ERLC_SERVER_NAME` و`ERLC_SERVER_CODE` يدوياً، وبعدها جرّب الأمر مرة ثانية.';
+  + 'الحل: ضيف في Railway → Variables المتغير `ERLC_API_KEY` (مفتاح السيرفر)، أو حط `ERLC_SERVER_NAME` و`ERLC_SERVER_CODE` يدوي، وبعدها جرب الأمر مرة ثانية.';
 
 /* ===================== حالة الرول ===================== */
 function rpState(db, g) { db.rp ||= {}; db.rp[g] ||= { open: false, vote: null }; return db.rp[g]; }
@@ -157,15 +187,15 @@ function rpState(db, g) { db.rp ||= {}; db.rp[g] ||= { open: false, vote: null }
 function openEmbed(d, by) {
   const full = d.current !== null && d.max ? `${d.current} / ${d.max}` : show(d.current);
   return new EmbedBuilder().setColor(COLOR)
-    .setDescription('# __تم فتح رول__\n**دريفت تايم** — السيرفر مفتوح، ننتظركم! اختر من القائمة بالأسفل.')
+    .setDescription('# __تم فتح رول__\n**دريفت تايم**: السيرفر مفتوح، حياكم الله! اختار من القائمة اللي تحت.')
     .addFields(
-      { name: '🏷️ اسم السيرفر', value: `**${show(d.name)}**`, inline: true },
-      { name: '🔑 كود السيرفر', value: `**${show(d.code)}**`, inline: true },
-      { name: '👥 عدد اللاعبين', value: `**${full}**`, inline: true },
-      { name: '🗺️ الموجودين في الماب', value: `**${show(d.inMap)}**`, inline: true },
-      { name: '🛡️ الرقابة (أدمن)', value: `**${show(d.staffOnline)}**`, inline: true },
-      { name: '👮 العساكر', value: `**${show(d.police)}**`, inline: true },
-      { name: '🧑 المواطنين', value: `**${show(d.civilians)}**`, inline: true },
+      { name: 'اسم السيرفر', value: `**${show(d.name)}**`, inline: true },
+      { name: 'كود السيرفر', value: `**${show(d.code)}**`, inline: true },
+      { name: 'عدد اللاعبين', value: `**${full}**`, inline: true },
+      { name: 'الموجودين في الماب', value: `**${show(d.inMap)}**`, inline: true },
+      { name: 'الرقابة (أدمن)', value: `**${show(d.staffOnline)}**`, inline: true },
+      { name: 'العساكر', value: `**${show(d.police)}**`, inline: true },
+      { name: 'المواطنين', value: `**${show(d.civilians)}**`, inline: true },
     )
     .setImage('attachment://rp-open.png')
     .setFooter({ text: by ? `${FOOTER.text} • فتحه ${by}` : FOOTER.text }).setTimestamp();
@@ -174,31 +204,31 @@ function openMenu() {
   return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('rp_open_menu')
     .setPlaceholder('اختر من القائمة')
     .addOptions(
-      { label: 'تحديث الإحصائيات', value: 'refresh', emoji: '🔄', description: 'يحدّث عدد اللاعبين والعساكر والمواطنين' },
-      { label: 'كود السيرفر وطريقة الدخول', value: 'code', emoji: '🔑', description: 'يعرض لك الكود وخطوات الدخول' },
-      { label: 'الرقابة المتواجدة', value: 'staff', emoji: '🛡️', description: 'أسماء الرقابة داخل الماب الحين' },
+      { label: 'تحديث الإحصائيات', value: 'refresh', description: 'يحدّث عدد اللاعبين والعساكر والمواطنين' },
+      { label: 'كود السيرفر وطريقة الدخول', value: 'code', description: 'يعرض لك الكود وخطوات الدخول' },
+      { label: 'الرقابة المتواجدة', value: 'staff', description: 'أسماء الرقابة اللي داخل الماب الحين' },
     ));
 }
 function voteEmbed(count) {
   return new EmbedBuilder().setColor(COLOR)
-    .setDescription('# __تصويت رول__\n**يرجى الاختيار من القائمة أدناه.**\n\n✅ **تصويت للعب رول**\n🔄 **إعادة اختيار** — لو غيّرت رأيك')
-    .addFields({ name: '🗳️ عدد المصوتين', value: `**${count}**`, inline: true })
+    .setDescription('# __تصويت رول__\n**اختار من القائمة اللي تحت.**\n\n**تصويت للعب رول**\n**إعادة اختيار**: لو غيرت رايك')
+    .addFields({ name: 'عدد المصوتين', value: `**${count}**`, inline: true })
     .setImage('attachment://rp-vote.png').setFooter(FOOTER).setTimestamp();
 }
 function voteComponents() {
   return [
     new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('rp_vote_menu').setPlaceholder('اختر من القائمة')
       .addOptions(
-        { label: 'تصويت للعب رول', value: 'play', emoji: '✅', description: 'صوّت إنك تبي تلعب رول' },
-        { label: 'إعادة اختيار', value: 'reset', emoji: '🔄', description: 'إلغاء تصويتك واختيار من جديد' },
+        { label: 'تصويت للعب رول', value: 'play', description: 'صوّت إنك تبي تلعب رول' },
+        { label: 'إعادة اختيار', value: 'reset', description: 'تلغي تصويتك وتختار من جديد' },
       )),
-    new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('rp_vote_count').setLabel('اضغط هنا لعرض عدد المصوتين').setEmoji('📊').setStyle(ButtonStyle.Secondary)),
+    new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('rp_vote_count').setLabel('اضغط هنا لعرض عدد المصوتين').setStyle(ButtonStyle.Secondary)),
   ];
 }
 function closeEmbed(joined, by) {
   return new EmbedBuilder().setColor(COLOR)
-    .setDescription('# __تم قفل رول__\n**شاكرين لكم** على حضوركم ومشاركتكم في **دريفت تايم**، نشوفكم في الرول القادم!')
-    .addFields({ name: '👥 عدد الأعضاء اللي دخلوا الرول', value: `**${show(joined)}**`, inline: true })
+    .setDescription('# __تم قفل رول__\n**مشكورين** على حضوركم ومشاركتكم في **دريفت تايم**، نشوفكم على خير في الرول الجاي!')
+    .addFields({ name: 'عدد الأعضاء اللي دخلوا الرول', value: `**${show(joined)}**`, inline: true })
     .setImage('attachment://rp-close.png')
     .setFooter({ text: by ? `${FOOTER.text} • قفله ${by}` : FOOTER.text }).setTimestamp();
 }
@@ -217,7 +247,7 @@ async function cmdOpen(i, client) {
     const name = process.env.ERLC_SERVER_NAME || null, code = process.env.ERLC_SERVER_CODE || null;
     await notifyOwner(client, missingText(d.reason));
     if (!name && !code) {
-      return i.editReply({ content: `ما قدرت أجيب بيانات السيرفر (${d.reason}).\nنبّهت **مالك البوت** إن ناقص اسم السيرفر وكوده، ولم يتم فتح الرول.` });
+      return i.editReply({ content: `ما قدرت أجيب بيانات السيرفر (${d.reason}).\nنبهت **مالك البوت** إن ناقص اسم السيرفر وكوده، والرول ما انفتح.` });
     }
     data = { ok: false, name, code, current: null, max: null, inMap: null, staffOnline: null, police: null, civilians: null };
   } else if (!d.name || !d.code) {
@@ -228,10 +258,10 @@ async function cmdOpen(i, client) {
     const db = load(); const st = rpState(db, i.guild.id);
     st.open = true; st.openedAt = Date.now(); st.openedBy = i.user.id; st.channelId = msg.channelId || i.channelId; st.messageId = msg.id;
     save(db);
-    return i.editReply({ content: data.ok ? 'تم فتح الرول وإرسال الإعلان.' : `تم فتح الرول، لكن الإحصائيات غير متاحة (${d.reason}).` });
+    return i.editReply({ content: data.ok ? 'أبشر، انفتح الرول وانرسل الإعلان.' : `انفتح الرول، بس الإحصائيات مو متوفرة (${d.reason}).` });
   } catch (e) {
     console.error('[DRF RP] فشل إرسال إعلان فتح الرول:', e);
-    return i.editReply({ content: 'ما قدرت أرسل الإعلان في هذا الروم. تأكد إن البوت يقدر يرسل رسائل ويمنشن @everyone هنا.' });
+    return i.editReply({ content: 'ما قدرت أرسل الإعلان في هذا الروم. تأكد إن البوت يقدر يرسل رسايل ويمنشن @everyone هنا.' });
   }
 }
 
@@ -242,7 +272,7 @@ async function cmdVote(i) {
     const db = load(); const st = rpState(db, i.guild.id);
     st.vote = { channelId: msg.channelId || i.channelId, messageId: msg.id, voters: {}, createdAt: Date.now() };
     save(db);
-    return i.editReply({ content: 'تم إرسال رسالة التصويت.' });
+    return i.editReply({ content: 'أبشر، انرسل التصويت.' });
   } catch (e) {
     console.error('[DRF RP] فشل إرسال التصويت:', e);
     return i.editReply({ content: 'ما قدرت أرسل التصويت في هذا الروم. تأكد من صلاحيات البوت.' });
@@ -272,7 +302,7 @@ async function cmdClose(i, client) {
     }
     st.open = false; st.closedAt = Date.now();
     save(db);
-    return i.editReply({ content: joined === null ? `تم قفل الرول. (عدد الداخلين غير متاح: ${d.reason})` : 'تم قفل الرول وإرسال الشكر.' });
+    return i.editReply({ content: joined === null ? `انقفل الرول. (عدد الداخلين مو متوفر: ${d.reason})` : 'أبشر، انقفل الرول وانرسل الشكر.' });
   } catch (e) {
     console.error('[DRF RP] فشل إرسال إعلان قفل الرول:', e);
     return i.editReply({ content: 'ما قدرت أرسل الإعلان في هذا الروم. تأكد من صلاحيات البوت.' });
@@ -284,33 +314,33 @@ async function openMenuPick(i, client) {
   const v = i.values[0];
   if (v === 'refresh') {
     const d = await fetchServer(false);
-    if (!d.ok) return i.reply({ content: `تعذر التحديث: ${d.reason}`, flags: EPH });
+    if (!d.ok) return i.reply({ content: `ما قدرت أحدّث: ${d.reason}`, flags: EPH });
     return i.update({ embeds: [openEmbed(d, null)], components: [openMenu()] });
   }
   const d = await fetchServer(false);
   if (v === 'code') {
     const code = d.ok ? d.code : process.env.ERLC_SERVER_CODE;
     const name = d.ok ? d.name : process.env.ERLC_SERVER_NAME;
-    if (!code) { await notifyOwner(client, missingText(d.reason || 'ما فيه كود')); return i.reply({ content: 'الكود غير متاح الحين، نبّهت مالك البوت.', flags: EPH }); }
-    return i.reply({ content: `🔑 **كود السيرفر:** \`${code}\`${name ? `\n🏷️ **الاسم:** ${name}` : ''}\n\n**طريقة الدخول:** افتح ER:LC على روبلوكس ← **Join Server** ← **Join by Code** ← اكتب الكود.`, flags: EPH });
+    if (!code) { await notifyOwner(client, missingText(d.reason || 'ما فيه كود')); return i.reply({ content: 'الكود مو متوفر الحين، نبهت مالك البوت.', flags: EPH }); }
+    return i.reply({ content: `**كود السيرفر:** \`${code}\`${name ? `\n**الاسم:** ${name}` : ''}\n\n**طريقة الدخول:** افتح ER:LC في روبلوكس، بعدها **Join Server** ثم **Join by Code** واكتب الكود.`, flags: EPH });
   }
-  if (!d.ok) return i.reply({ content: `تعذر جلب الرقابة: ${d.reason}`, flags: EPH });
-  return i.reply({ content: d.staffNames?.length ? `🛡️ **الرقابة المتواجدة (${d.staffNames.length}):**\n${d.staffNames.map(s => `• ${s}`).join('\n')}` : 'ما فيه رقابة داخل الماب الحين.', flags: EPH });
+  if (!d.ok) return i.reply({ content: `ما قدرت أجيب الرقابة: ${d.reason}`, flags: EPH });
+  return i.reply({ content: d.staffNames?.length ? `**الرقابة المتواجدة (${d.staffNames.length}):**\n${d.staffNames.map(s => `• ${s}`).join('\n')}` : 'ما فيه رقابة داخل الماب الحين.', flags: EPH });
 }
 
 async function votePick(i) {
   const db = load(); const st = rpState(db, i.guild.id);
-  if (!st.vote || st.vote.messageId !== i.message.id) return i.reply({ content: 'هذا التصويت منتهي. اطلب من الإدارة تصويت جديد.', flags: EPH });
+  if (!st.vote || st.vote.messageId !== i.message.id) return i.reply({ content: 'هذا التصويت منتهي. اطلب من الإدارة تفتح تصويت جديد.', flags: EPH });
   const v = i.values[0];
   if (v === 'play') st.vote.voters[i.user.id] = true; else delete st.vote.voters[i.user.id];
   save(db);
   await i.update({ embeds: [voteEmbed(Object.keys(st.vote.voters).length)], components: voteComponents() });
-  return i.followUp({ content: v === 'play' ? '✅ تم تسجيل تصويتك للعب رول.' : '🔄 تم إلغاء تصويتك، تقدر تختار من جديد.', flags: EPH });
+  return i.followUp({ content: v === 'play' ? 'انسجل تصويتك للعب رول.' : 'انلغى تصويتك، تقدر تختار من جديد.', flags: EPH });
 }
 async function voteCount(i) {
   const db = load(); const st = rpState(db, i.guild.id);
   const n = st.vote && st.vote.messageId === i.message.id ? Object.keys(st.vote.voters).length : null;
-  return i.reply({ content: n === null ? 'هذا التصويت منتهي.' : `📊 عدد المصوتين للعب رول: **${n}**`, flags: EPH });
+  return i.reply({ content: n === null ? 'هذا التصويت منتهي.' : `عدد المصوتين للعب رول: **${n}**`, flags: EPH });
 }
 
 /* ===================== الموجّه ===================== */
@@ -318,7 +348,7 @@ async function handle(i, client) {
   try {
     if (i.isChatInputCommand() && ['فتح-رول', 'قفل-رول', 'تصويت-رول'].includes(i.commandName)) {
       if (!i.guild) return true;
-      if (!canManage(i)) { await i.reply({ content: 'هذا الأمر للإدارة فقط.', flags: EPH }); return true; }
+      if (!canManage(i)) { await i.reply({ content: 'هذا الأمر للإدارة بس.', flags: EPH }); return true; }
       if (i.commandName === 'فتح-رول') await cmdOpen(i, client);
       else if (i.commandName === 'قفل-رول') await cmdClose(i, client);
       else await cmdVote(i);
@@ -330,7 +360,7 @@ async function handle(i, client) {
   } catch (e) {
     console.error('[DRF RP] خطأ:', e);
     try {
-      const msg = { content: 'صار خطأ غير متوقع في نظام الرول.', flags: EPH };
+      const msg = { content: 'صار عندي خطأ غير متوقع في نظام الرول.', flags: EPH };
       if (i.deferred || i.replied) await i.followUp(msg); else await i.reply(msg);
     } catch {}
     return true;
