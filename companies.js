@@ -17,11 +17,15 @@ const EPH = MessageFlags.Ephemeral;
 const TICK_MS = 30 * 1000;        // كل كم ثانية تتحرك الأسعار
 const OIL_ORDER_MIN_MS = 20 * 60 * 1000; // مهلة احتياطية بين محاولات التصدير
 const OIL_ORDER_COOLDOWN_MS = 60 * 60 * 1000; // مدة الانتظار بعد قبول/رفض طلب تصدير قبل ما يجي طلب جديد (غيّر 60 لعدد الدقايق)
-const OIL_PRODUCTION_MS = 5 * 60 * 1000; // إنتاج 100 برميل جاهز كل خمس دقائق
-const OIL_BARRELS_PER_BATCH = 100; // عدد البراميل الجاهزة في كل دفعة
+const OIL_PRODUCTION_MS = 5 * 60 * 1000; // المصنع الأساسي: 100 برميل كل خمس دقائق
+const OIL_UPGRADED_PRODUCTION_MS = 10 * 60 * 1000; // المصنع المطور: 1000 برميل كل عشر دقائق
+const OIL_BARRELS_PER_BATCH = 100; // إنتاج المصنع الأساسي
+const OIL_UPGRADED_BARRELS_PER_BATCH = 1000; // إنتاج المصنع المطور
+const OIL_UPGRADE_PRICE = 1000000; // تطوير المصنع مرة واحدة
 const OIL_FACTORY_PRICE = 500000; // سعر شراء مصنع النفط
 const OIL_COST_PER_BARREL = 280; // تكلفة إنتاج البرميل الواحد
-const OIL_BATCH_COST = OIL_BARRELS_PER_BATCH * OIL_COST_PER_BARREL; // 28,000 ريال لكل دفعة
+const OIL_BATCH_COST = OIL_BARRELS_PER_BATCH * OIL_COST_PER_BARREL; // 28,000 ريال لكل دفعة أساسية
+const OIL_UPGRADED_BATCH_COST = OIL_UPGRADED_BARRELS_PER_BATCH * OIL_COST_PER_BARREL; // 280,000 ريال لكل دفعة مطورة
 const OIL_TARGET_PROFIT = 20; // أقل ربح مستهدف للبرميل؛ وقد يرتفع إلى 30 حسب السوق
 const OIL_PRICE_MIN = 300; // أقل سعر بيع: 280 تكلفة + 20 ربح
 const OIL_PRICE_MAX = 310; // أعلى سعر بيع: 280 تكلفة + 30 ربح
@@ -167,9 +171,10 @@ function cdb(db) {
     factory.purchasePrice = OIL_FACTORY_PRICE;
     if (typeof factory.autoProductionEnabled !== 'boolean') factory.autoProductionEnabled = true;
     if (typeof factory.useTreasury !== 'boolean') factory.useTreasury = true;
+    factory.upgraded = factory.upgraded === true;
     factory.treasury = Math.max(0, Number(factory.treasury) || 0);
     factory.totalProduced = Math.max(0, Number(factory.totalProduced) || Number(co.made) || 0);
-    if (!Number(factory.nextProductionAt)) factory.nextProductionAt = Date.now() + OIL_PRODUCTION_MS;
+    if (!Number(factory.nextProductionAt)) factory.nextProductionAt = Date.now() + (factory.upgraded ? OIL_UPGRADED_PRODUCTION_MS : OIL_PRODUCTION_MS);
     if (!Number(factory.nextOrderAt)) factory.nextOrderAt = Date.now() + OIL_ORDER_MIN_MS;
     if (!Number.isFinite(Number(factory.ordersSent))) factory.ordersSent = 0;
     const finished = co.inv?.prod?.crude;
@@ -427,19 +432,22 @@ async function oilTick(client) {
         if (co.factory.lastProductionStatus !== 'manually_paused') { co.factory.lastProductionStatus = 'manually_paused'; changed = true; }
         continue;
       }
-      if (!Number(co.factory.nextProductionAt)) co.factory.nextProductionAt = now + OIL_PRODUCTION_MS;
+      const productionInterval = co.factory.upgraded ? OIL_UPGRADED_PRODUCTION_MS : OIL_PRODUCTION_MS;
+      const productionQty = co.factory.upgraded ? OIL_UPGRADED_BARRELS_PER_BATCH : OIL_BARRELS_PER_BATCH;
+      const productionCost = productionQty * OIL_COST_PER_BARREL;
+      if (!Number(co.factory.nextProductionAt)) co.factory.nextProductionAt = now + productionInterval;
 
       // تكلفة الإنتاج تُخصم من خزنة المصنع فقط؛ لا يتم السحب من الرصيد البنكي الشخصي.
       if (now >= Number(co.factory.nextProductionAt)) {
         const treasury = Math.max(0, Number(co.factory.treasury) || 0);
-        if (co.factory.useTreasury !== false && treasury >= OIL_BATCH_COST) {
-          co.factory.treasury = treasury - OIL_BATCH_COST;
+        if (co.factory.useTreasury !== false && treasury >= productionCost) {
+          co.factory.treasury = treasury - productionCost;
           const ref = genRef();
           const finished = (co.inv.prod.crude ||= { qty: 0, cost: 0 });
-          finished.qty += OIL_BARRELS_PER_BATCH;
-          finished.cost += OIL_BATCH_COST;
-          co.made = (co.made || 0) + OIL_BARRELS_PER_BATCH;
-          co.factory.totalProduced = (co.factory.totalProduced || 0) + OIL_BARRELS_PER_BATCH;
+          finished.qty += productionQty;
+          finished.cost += productionCost;
+          co.made = (co.made || 0) + productionQty;
+          co.factory.totalProduced = (co.factory.totalProduced || 0) + productionQty;
           co.factory.productionBatches = (co.factory.productionBatches || 0) + 1;
           co.factory.lastProductionAt = now;
           co.factory.lastProductionStatus = 'success';
@@ -447,7 +455,7 @@ async function oilTick(client) {
         } else {
           co.factory.lastProductionStatus = co.factory.useTreasury === false ? 'treasury_mode_disabled' : 'treasury_insufficient';
         }
-        co.factory.nextProductionAt = now + OIL_PRODUCTION_MS;
+        co.factory.nextProductionAt = now + productionInterval;
         changed = true;
       }
 
@@ -682,7 +690,7 @@ function companyManageEmbed(db, co) {
     const next = Math.max(0, Number(co.factory?.nextProductionAt || 0) - Date.now());
     const status = co.factory?.lastProductionStatus === 'insufficient_funds' ? 'متوقف مؤقتاً: الرصيد لا يكفي لتكلفة الدفعة' : co.factory?.lastProductionStatus === 'account_unavailable' ? 'متوقف مؤقتاً: الحساب البنكي غير متاح' : 'يعمل تلقائياً';
     const paidText = co.factory?.paid === true ? 'مدفوع ومفعّل' : 'غير مفعّل — لم يتم إثبات دفع 500,000 ريال';
-    lines.push(`**سعر المصنع:** ${money(OIL_FACTORY_PRICE)}`, `**حالة الشراء:** ${paidText}`, `**حالة الإنتاج:** ${co.factory?.paid === true ? status : 'متوقف حتى إثبات شراء المصنع'}`, `**الإنتاج:** ${fmt(OIL_BARRELS_PER_BATCH)} برميل كل 5 دقائق`, `**تكلفة البرميل:** ${money(OIL_COST_PER_BARREL)}`, `**تكلفة كل دفعة:** ${money(OIL_BATCH_COST)}`, `**المخزون الجاهز:** ${fmt(slot?.qty || 0)} برميل`, `**إجمالي الإنتاج:** ${fmt(co.factory?.totalProduced || co.made || 0)} برميل`, `**السعر الحالي:** ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} للبرميل`, `**الربح المتوقع:** 20–30 ريالاً للبرميل`, `**الدفعة القادمة:** ${Math.ceil(next / 1000)} ثانية تقريباً`, `**طلبات التصدير:** ${fmt(co.factory?.ordersSent || 0)}`, `**حالة التصنيع التلقائي:** ${co.factory?.autoProductionEnabled === false ? 'متوقف' : 'يعمل'}`, `**خزنة النفط:** ${money(co.factory?.treasury || 0)}`, `**مصدر تكلفة الإنتاج:** خزنة النفط فقط (لا يُسحب من رصيدك البنكي)`, LINE, 'تكلفة كل دفعة 28,000 ريال، ويحتاج المصنع رصيدًا كافيًا في خزنة النفط.');
+    lines.push(`**سعر المصنع:** ${money(OIL_FACTORY_PRICE)}`, `**حالة الشراء:** ${paidText}`, `**حالة الإنتاج:** ${co.factory?.paid === true ? status : 'متوقف حتى إثبات شراء المصنع'}`, `**تطوير المصنع:** ${co.factory?.upgraded ? 'مطوّر' : `أساسي (التطوير ${money(OIL_UPGRADE_PRICE)})`}`, `**الإنتاج:** ${fmt(co.factory?.upgraded ? OIL_UPGRADED_BARRELS_PER_BATCH : OIL_BARRELS_PER_BATCH)} برميل كل ${co.factory?.upgraded ? '10 دقائق' : '5 دقائق'}`, `**تكلفة البرميل:** ${money(OIL_COST_PER_BARREL)}`, `**تكلفة كل دفعة:** ${money(co.factory?.upgraded ? OIL_UPGRADED_BATCH_COST : OIL_BATCH_COST)}`, `**المخزون الجاهز:** ${fmt(slot?.qty || 0)} برميل`, `**إجمالي الإنتاج:** ${fmt(co.factory?.totalProduced || co.made || 0)} برميل`, `**السعر الحالي:** ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} للبرميل`, `**الربح المتوقع:** 20–30 ريالاً للبرميل`, `**الدفعة القادمة:** ${Math.ceil(next / 1000)} ثانية تقريباً`, `**طلبات التصدير:** ${fmt(co.factory?.ordersSent || 0)}`, `**حالة التصنيع التلقائي:** ${co.factory?.autoProductionEnabled === false ? 'متوقف' : 'يعمل'}`, `**خزنة النفط:** ${money(co.factory?.treasury || 0)}`, `**مصدر تكلفة الإنتاج:** خزنة النفط فقط (لا يُسحب من رصيدك البنكي)`, LINE, 'تكلفة كل دفعة 28,000 ريال، ويحتاج المصنع رصيدًا كافيًا في خزنة النفط.');
   } else {
     const res = ind.resources.map(r => `${r.name}: ${fmt(co.inv.res[r.id]?.qty || 0)}`).join(' | ') || 'لا توجد موارد';
     const prod = ind.products.map(p => `${p.name}: ${fmt(co.inv.prod[p.id]?.qty || 0)}`).join(' | ');
@@ -695,6 +703,7 @@ function companyActionRow(co) {
   const opts = [{ label: 'عرض التفاصيل', value: 'details', description: 'عرض حالة الشركة والمخزون' }, { label: 'عرض مواردي', value: 'resources', description: 'عرض كميات الموارد والمنتجات المتوفرة' }];
   if (co.sector === 'oil') {
     opts.push({ label: 'بيع براميل النفط', value: 'sell', description: 'بيع النفط المتوفر بسعر السوق' }, { label: 'إيقاف التصنيع التلقائي', value: 'oil_pause', description: 'إيقاف إنتاج 100 برميل كل 5 دقائق' }, { label: 'تشغيل التصنيع التلقائي', value: 'oil_resume', description: 'استئناف الإنتاج من خزنة النفط' }, { label: 'إضافة أموال إلى خزنة النفط', value: 'oil_deposit', description: 'إيداع مبلغ من رصيدك البنكي في خزنة المصنع' });
+    if (!co.factory?.upgraded) opts.push({ label: 'تطوير مصنع النفط - 1,000,000 ريال', value: 'oil_upgrade', description: 'إنتاج 1000 برميل كل 10 دقائق مقابل 280,000 من الخزنة لكل دفعة' });
   } else {
     opts.push({ label: 'شراء موارد', value: 'buy', description: 'شراء موارد لهذه الشركة' }, { label: 'تصنيع منتجات', value: 'craft', description: 'تصنيع منتجات هذه الشركة' }, { label: 'بيع منتجات', value: 'sell', description: 'بيع منتجات هذه الشركة' });
   }
@@ -719,10 +728,25 @@ async function handleCompanyAction(i) {
     return i.update({ embeds: [mineEmbed(db, i.guildId, i.user.id, lg.idr)], components: companySelectRow(C, i.guildId, i.user.id) });
   }
   if (action === 'details') return i.update({ embeds: [companyManageEmbed(db, co)], components: [companyActionRow(co)] });
+  if (co.sector === 'oil' && action === 'oil_upgrade') {
+    co.factory ||= {};
+    if (co.factory.paid !== true) return i.reply({ embeds: [errEmbed('لا يمكن تطوير المصنع قبل إثبات شراء المصنع الأساسي.')], flags: EPH });
+    if (co.factory.upgraded) return i.reply({ embeds: [errEmbed('مصنع النفط مطوّر بالفعل.')], flags: EPH });
+    const treasury = Math.max(0, Number(co.factory.treasury) || 0);
+    if (treasury < OIL_UPGRADE_PRICE) return i.reply({ embeds: [errEmbed(`خزنة النفط لا تكفي للتطوير. تحتاج ${money(OIL_UPGRADE_PRICE)}، والمتوفر ${money(treasury)}.`)], flags: EPH });
+    co.factory.treasury = treasury - OIL_UPGRADE_PRICE;
+    co.factory.upgradeRef = genRef();
+    co.factory.upgraded = true;
+    co.factory.upgradedAt = Date.now();
+    co.factory.nextProductionAt = Date.now() + OIL_UPGRADED_PRODUCTION_MS;
+    co.factory.lastProductionStatus = 'upgraded';
+    save(db);
+    return i.update({ embeds: [ccard(['# __Oil Factory Upgrade__', '## __تم تطوير مصنع النفط بنجاح__', LINE, `**تكلفة التطوير:** ${money(OIL_UPGRADE_PRICE)}`, '**الإنتاج الجديد:** 1,000 برميل كل 10 دقائق', `**تكلفة الدفعة:** ${money(OIL_UPGRADED_BATCH_COST)}`, `**رصيد الخزنة المتبقي:** ${money(co.factory.treasury)}`, '**ملاحظة:** تكاليف الإنتاج تُخصم من خزنة النفط فقط.'].join('\n'))], components: [companyActionRow(co)] });
+  }
   if (co.sector === 'oil' && ['oil_pause', 'oil_resume'].includes(action)) {
     co.factory ||= {}; co.factory.autoProductionEnabled = action === 'oil_resume';
     co.factory.lastProductionStatus = action === 'oil_resume' ? 'resumed' : 'manually_paused';
-    if (action === 'oil_resume') co.factory.nextProductionAt = Date.now() + OIL_PRODUCTION_MS;
+    if (action === 'oil_resume') co.factory.nextProductionAt = Date.now() + (co.factory.upgraded ? OIL_UPGRADED_PRODUCTION_MS : OIL_PRODUCTION_MS);
     save(db);
     return i.update({ embeds: [companyManageEmbed(db, co)], components: [companyActionRow(co)] });
   }
@@ -1079,8 +1103,10 @@ async function handleModal(i, client) {
   if (id.startsWith('co_oil_deposit:')) {
     const cid = id.split(':')[1], db = load(), C = cdb(db), co = C.companies[cid];
     if (!co || co.guildId !== g || co.owner !== u || co.sector !== 'oil') return i.editReply({ embeds: [errEmbed('مصنع النفط غير موجود أو ليس ملكك.')] });
-    const parsed = parseQty(i.fields.getTextInputValue('amount'), false);
-    if (parsed.error) return i.editReply({ embeds: [errEmbed(parsed.error)] });
+    const rawAmount = normDigits(String(i.fields.getTextInputValue('amount') || '')).replace(/[,،٬\s]/g, '');
+    const depositAmount = /^\d{1,15}$/.test(rawAmount) ? Number(rawAmount) : NaN;
+    if (!Number.isSafeInteger(depositAmount) || depositAmount < 1) return i.editReply({ embeds: [errEmbed('اكتب مبلغًا صحيحًا بالأرقام، ويمكنك إيداع ملايين الريالات.') ] });
+    const parsed = { value: depositAmount };
     const gt = gate(db, g, u); if (gt.error) return i.editReply({ embeds: [errEmbed(gt.error)] });
     if (Number(gt.acct.balance) < parsed.value) return i.editReply({ embeds: [errEmbed(`رصيدك البنكي لا يكفي. رصيدك الحالي ${money(gt.acct.balance)}.`)] });
     gt.acct.balance -= parsed.value;
