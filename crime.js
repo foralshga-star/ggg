@@ -12,6 +12,9 @@ const BRAND = 'DRF SYSTEM | Crime';
 const FOOTER = { text: 'DRF SYSTEM | Drift Time Crime' };
 const LINE = '━━━━━━━━━━━━━━━━━━━━━━━━';
 const MAX_QTY = 10000;
+const EPH = 64; // رسائل مخفية (تظهر للاعب فقط مع زر Dismiss)
+const CITY_CHANNEL = process.env.CITY_CHANNEL_ID || '1566463840722485369';
+const CITY_ROLE = process.env.CITY_ROLE_ID || '1349592707462467706';
 
 const WEAPON_TABLE_PRICE = 500000;      // طاولة تصنيع الأسلحة
 const DRUG_TABLE_PRICE = 20000000;      // طاولة تصنيع المخدرات
@@ -81,6 +84,7 @@ function mainMenu() {
         { label: 'طاولتي', value: 'my_w', description: 'إدارة طاولة تصنيع الأسلحة' },
         { label: 'شراء طاولة تصنيع مخدرات', value: 'buy_d', description: `${fmt(DRUG_TABLE_PRICE)} ريال` },
         { label: 'طاولة المخدرات', value: 'my_d', description: 'إدارة طاولة تصنيع المخدرات' },
+        { label: 'إرسال رسالة إلى المدينة', value: 'city', description: 'رسالة تنرسل لروم المدينة مع منشن' },
       ),
   );
 }
@@ -291,8 +295,8 @@ async function onMessage(message, client) {
   return true;
 }
 
-const ok = (i, embed, comps = []) => i.reply({ embeds: [embed], components: comps });
-const fail = (i, text) => i.reply({ embeds: [errEmbed(text)] });
+const ok = (i, embed, comps = []) => i.reply({ embeds: [embed], components: comps, flags: EPH });
+const fail = (i, text) => i.reply({ embeds: [errEmbed(text)], flags: EPH });
 
 async function handle(i, client) {
   const id = i.customId;
@@ -305,6 +309,9 @@ async function handle(i, client) {
   /* ---- القائمة الرئيسية ---- */
   if (i.isStringSelectMenu() && id === 'cr_main') {
     const v = i.values[0];
+    if (v === 'city') return await i.showModal(new ModalBuilder().setCustomId('cr_cityq').setTitle('رسالة إلى المدينة').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('msg').setLabel('نص الرسالة').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1500)),
+    )), true;
     const db = load(); const r = userRec(db, g, u);
     if (v === 'buy_w' || v === 'buy_d') {
       const res = opBuyTable(g, u, v === 'buy_w' ? 'w' : 'd');
@@ -376,6 +383,22 @@ async function handle(i, client) {
 
   /* ---- نتائج المودالات ---- */
   if (i.isModalSubmit()) {
+    if (id === 'cr_cityq') {
+      const text = i.fields.getTextInputValue('msg').trim();
+      await i.deferReply({ flags: EPH });
+      try {
+        const ch = await client.channels.fetch(CITY_CHANNEL);
+        await ch.send({
+          content: `<@&${CITY_ROLE}>`,
+          embeds: [card(['# __City Message__', '## __رسالة إلى المدينة__', LINE, text, LINE].join('\n'))],
+          allowedMentions: { roles: [CITY_ROLE] },
+        });
+      } catch (e) {
+        console.error('رسالة المدينة:', e.message);
+        return await i.editReply({ embeds: [errEmbed('تعذر إرسال الرسالة. تأكد إن البوت يشوف الروم ويقدر يرسل فيه ويمنشن الرتبة.')] }), true;
+      }
+      return await i.editReply({ embeds: [card('# __Sent__\n## __تم الإرسال__\n' + LINE + '\nوصلت رسالتك إلى المدينة.\n' + LINE)] }), true;
+    }
     const [kind, arg] = id.split(':');
     const qty = i.fields.getTextInputValue('qty');
     if (kind === 'cr_wresq' || kind === 'cr_dresq') {
@@ -407,7 +430,7 @@ async function handle(i, client) {
         `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))), true;
     }
     if (kind === 'cr_wgiveq') {
-      await i.deferReply();
+      await i.deferReply({ flags: EPH });
       const res = await opGiveWeapon(client, g, u, i.fields.getTextInputValue('target'), qty);
       if (res.error) return await i.editReply({ embeds: [errEmbed(res.error)] }), true;
       await i.editReply({ embeds: [card(['# __Given__', '## __تم الإعطاء__', LINE,
