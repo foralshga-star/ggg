@@ -2,6 +2,7 @@
 const {
   EmbedBuilder, ActionRowBuilder, StringSelectMenuBuilder,
   ModalBuilder, TextInputBuilder, TextInputStyle,
+  ButtonBuilder, ButtonStyle, SlashCommandBuilder, PermissionFlagsBits, ChannelType,
 } = require('discord.js');
 const { load, save } = require('./store');
 const bank = require('./bank');
@@ -18,6 +19,7 @@ const CITY_ROLE = process.env.CITY_ROLE_ID || '1349592707462467706';
 
 const WEAPON_TABLE_PRICE = 500000;      // طاولة تصنيع الأسلحة
 const DRUG_TABLE_PRICE = 20000000;      // طاولة تصنيع المخدرات
+const STEALTH_PRICE = 100000;           // ميزة الإخفاء بالسوق السوداء
 
 // موارد الأسلحة
 const W_RES = [
@@ -28,7 +30,7 @@ const W_RES = [
 // الأسلحة: المواد المطلوبة للقطعة + سعر البيع (التصنيع بدون رسوم)
 const WEAPONS = {
   // الدفعة الواحدة تستهلك المواد (12,000 ريال) وتطلع 6 قطع، وكل قطعة تنباع 12,000 = 72,000 (6 أضعاف)
-  pistol: { id: 'pistol', name: 'pistol', yield: 6, sell: 12000, need: { gunpowder: 150, iron: 150, lead: 100 } },
+  pistol: { id: 'pistol', name: 'pistol', danger: 'عالية', yield: 6, sell: 12000, need: { gunpowder: 150, iron: 150, lead: 100 } },
 };
 
 // موارد المخدرات (أسماء عامة للّعبة)
@@ -100,6 +102,7 @@ function weaponMenu() {
         { label: 'عرض مخزوني', value: 'inv', description: 'الأسلحة اللي صنعتها' },
         { label: 'إعطاء سلاح', value: 'give', description: 'أعطِ سلاح للاعب بالآيدي أو الاسم' },
         { label: 'بيع سلاح', value: 'sell', description: 'بيع أسلحتك وإيداع المبلغ ببنكك' },
+        { label: 'عرض في السوق السوداء', value: 'bm', description: 'نشر عرض مجهول وتحدد سعره' },
       ),
   );
 }
@@ -112,6 +115,7 @@ function drugMenu() {
         { label: 'تصنيع مواد', value: 'craft', description: 'اختر النوع وكمية الكيلو' },
         { label: 'عرض مخزوني', value: 'inv', description: 'اللي صنعته' },
         { label: 'بيع مواد', value: 'sell', description: 'بيع مخزونك واستلام المبلغ كاش' },
+        { label: 'عرض في السوق السوداء', value: 'bm', description: 'نشر عرض مجهول وتحدد سعره' },
       ),
   );
 }
@@ -145,9 +149,9 @@ function welcomeEmbed(name) {
 }
 
 /* ===================== العمليات ===================== */
-function charge(db, gt, amount, note_) {
+function charge(db, gt, amount, note_, silent = false) {
   gt.acct.balance -= amount;
-  pushTx(gt.acct, { type: 'crime_buy', amount, ref: genRef(), note: note_ });
+  if (!silent) pushTx(gt.acct, { type: 'crime_buy', amount, ref: genRef(), note: note_ });
 }
 function pay(gt, amount, note_) {
   if (gt.acct.balance + amount > bank.api.MAX_BALANCE) return false;
@@ -280,6 +284,152 @@ function drugsInfo() {
 }
 
 /* ===================== التعامل مع الرسائل والتفاعلات ===================== */
+/* ===================== السوق السوداء ===================== */
+const bmItem = (kind, id) => kind === 'w' ? WEAPONS[id] : DRUGS.find(d => d.id === id);
+const bmUnit = kind => kind === 'w' ? 'قطعة' : 'كيلو';
+function bmEmbed(l, status) {
+  const it = bmItem(l.kind, l.itemId);
+  const e = card([
+    '# __Black Market__', '## __السوق السوداء__', LINE,
+    status === 'sold' ? '**تم بيع هذا العرض.**' : status === 'cancelled' ? '**تم سحب هذا العرض.**' : 'عرض جديد من **مجهول**.',
+    LINE,
+  ].join('\n'), [
+    { name: 'النوع', value: l.kind === 'w' ? 'سلاح' : 'مخدرات', inline: true },
+    { name: 'الاسم', value: it?.name || l.itemId, inline: true },
+    { name: 'الخطورة', value: it?.danger || '-', inline: true },
+    { name: 'الكمية', value: `${fmt(l.qty)} ${bmUnit(l.kind)}`, inline: true },
+    { name: 'السعر', value: money(l.price), inline: true },
+    { name: 'البائع', value: 'مجهول', inline: true },
+  ]);
+  return e;
+}
+const bmButtons = (id, disabled = false) => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId(`cr_bmbuy:${id}`).setLabel('شراء').setStyle(ButtonStyle.Success).setDisabled(disabled),
+  new ButtonBuilder().setCustomId(`cr_bmcancel:${id}`).setLabel('سحب العرض').setStyle(ButtonStyle.Secondary).setDisabled(disabled),
+);
+function bag(r, kind) { return kind === 'w' ? r.weapons : r.drugs; }
+
+async function bmList(i, client, g, u, kind, itemId, qtyText, priceText) {
+  const db = load(); const c = crimeDb(db);
+  const chId = c.settings?.[g]?.bmChannel;
+  if (!chId) return { error: 'روم السوق السوداء ما انحدد بعد. اطلب من الإدارة تستخدم أمر **/تحديد-روم-سوق-سوداء**.' };
+  const it = bmItem(kind, itemId); if (!it) return { error: 'الصنف غير موجود.' };
+  if (!db.bank?.accounts?.[`${g}:${u}`]) return { error: 'لازم يكون عندك حساب بنكي عشان تستلم فلوس العرض.' };
+  const r = userRec(db, g, u);
+  const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
+  const p = parseAmount(priceText, bank.api.MAX_BALANCE); if (p.error) return p;
+  if ((bag(r, kind)[itemId] || 0) < q.value) return { error: `ما عندك الكمية.\nعندك: **${fmt(bag(r, kind)[itemId] || 0)}**.` };
+  c.market ||= {};
+  const id = genRef();
+  const l = { id, g, seller: u, kind, itemId, qty: q.value, price: p.value, status: 'open', createdAt: Date.now() };
+  let msg;
+  try {
+    const ch = await client.channels.fetch(chId);
+    msg = await ch.send({ embeds: [bmEmbed(l)], components: [bmButtons(id)] });
+  } catch (e) {
+    console.error('السوق السوداء:', e.message);
+    return { error: 'تعذر النشر. تأكد إن البوت يشوف روم السوق السوداء ويقدر يرسل فيه.' };
+  }
+  bag(r, kind)[itemId] -= q.value; if (!bag(r, kind)[itemId]) delete bag(r, kind)[itemId]; // البضاعة محجوزة لين البيع أو السحب
+  l.channelId = msg.channelId; l.messageId = msg.id;
+  c.market[id] = l; save(db);
+  return { l };
+}
+
+async function bmPick(i, r, kind) {
+  const list = kind === 'w' ? Object.keys(r.weapons).map(id => WEAPONS[id]).filter(Boolean) : DRUGS.filter(d => r.drugs[d.id]);
+  if (!list.length) return await fail(i, 'ما عندك شي في المخزون تعرضه.');
+  const menu = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId('cr_bmpick').setPlaceholder('اختر الصنف')
+      .addOptions(list.map(x => ({ label: x.name, value: `${kind}:${x.id}`, description: `عندك ${fmt(bag(r, kind)[x.id] || 0)} ${bmUnit(kind)} | ${x.danger}`.slice(0, 100) }))),
+  );
+  return await ok(i, card('# __Black Market__\n## __عرض في السوق السوداء__\n' + LINE + '\nاختر الصنف، وبعدها تحدد الكمية والسعر. يُنشر العرض باسم **مجهول**.'), [menu]);
+}
+
+async function handleBm(i, client) {
+  const [act, id] = i.customId.split(':');
+  const db = load(); const c = crimeDb(db); const l = c.market?.[id];
+  const u = i.user.id;
+  if (!l || l.status !== 'open' || l.g !== i.guildId) return await i.reply({ embeds: [errEmbed('هذا العرض ما عاد متاح.')], flags: EPH }), true;
+  if (act === 'cr_bmcancel') {
+    if (l.seller !== u) return await i.reply({ embeds: [errEmbed('هذا مو عرضك.')], flags: EPH }), true;
+    const r = userRec(db, l.g, u);
+    bag(r, l.kind)[l.itemId] = (bag(r, l.kind)[l.itemId] || 0) + l.qty;
+    l.status = 'cancelled'; save(db);
+    await i.update({ embeds: [bmEmbed(l, 'cancelled')], components: [bmButtons(id, true)] });
+    return true;
+  }
+  // شراء
+  if (l.seller === u) return await i.reply({ embeds: [errEmbed('ما تقدر تشتري عرضك. استخدم **سحب العرض**.')], flags: EPH }), true;
+  const gt = gate(db, l.g, u);
+  if (gt.error) return await i.reply({ embeds: [errEmbed(gt.error)], flags: EPH }), true;
+  if (gt.acct.balance < l.price) return await i.reply({ embeds: [errEmbed(`رصيدك البنكي **غير كافي**.\nالسعر: **${money(l.price)}**\nرصيدك: **${money(gt.acct.balance)}**.`)], flags: EPH }), true;
+  const sellerAcct = db.bank?.accounts?.[`${l.g}:${l.seller}`];
+  if (!sellerAcct) return await i.reply({ embeds: [errEmbed('تعذر إتمام العملية حالياً.')], flags: EPH }), true;
+  const stealth = !!userRec(db, l.g, u).stealth; // ميزة الإخفاء: لا يظهر شي بسجلك
+  charge(db, gt, l.price, 'شراء من السوق السوداء', stealth);
+  sellerAcct.cash = (Number(sellerAcct.cash) || 0) + l.price; // البائع يستلم كاش
+  const br = userRec(db, l.g, u);
+  bag(br, l.kind)[l.itemId] = (bag(br, l.kind)[l.itemId] || 0) + l.qty;
+  l.status = 'sold'; l.buyer = u; l.soldAt = Date.now(); save(db);
+  await i.update({ embeds: [bmEmbed(l, 'sold')], components: [bmButtons(id, true)] });
+  const it = bmItem(l.kind, l.itemId);
+  await i.followUp({ embeds: [card(['# __Purchase Complete__', '## __تمت عملية الشراء__', LINE, `اشتريت **${fmt(l.qty)} ${bmUnit(l.kind)} ${it?.name}** بمبلغ **${money(l.price)}**.`, 'انضافت لمخزونك.', LINE].join('\n'))], flags: EPH });
+  i.client.users.fetch(l.seller).then(us => us.send({ embeds: [card(['# __Black Market__', '## __انباع عرضك__', LINE, `انباع عرضك **${fmt(l.qty)} ${bmUnit(l.kind)} ${it?.name}** واستلمت **${money(l.price)}** كاش.`, LINE].join('\n'))] })).catch(() => {});
+  return true;
+}
+
+const commands = [
+  new SlashCommandBuilder().setName('تحديد-روم-سوق-سوداء')
+    .setDescription('تحديد الروم اللي تنرسل فيه عروض السوق السوداء')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption(o => o.setName('الروم').setDescription('روم السوق السوداء').setRequired(true).addChannelTypes(ChannelType.GuildText))
+    .toJSON(),
+  new SlashCommandBuilder().setName('سوق-سوداء')
+    .setDescription('إرسال لوحة السوق السوداء في الروم')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption(o => o.setName('الروم').setDescription('الروم اللي ينرسل فيه (اختياري)').addChannelTypes(ChannelType.GuildText))
+    .toJSON(),
+];
+
+function blackMarketPanel() {
+  const embed = card([
+    '# __Black Market__', '## __السوق السوداء__', LINE,
+    'هنا تتعامل بعيد عن أعين الدولة. بيع بضاعتك باسم **مجهول** وتاجر بدون ما أحد يعرف.',
+    LINE,
+    `> **شراء ميزة الإخفاء**: ${fmt(STEALTH_PRICE)} ريال، وبعدها أي شراء من السوق السوداء ما يظهر بسجلك ولا أحد يراقبك.`,
+    '> **عرض مخدراتي**: انشر مخدراتك للبيع بسعر تحدده.',
+    '> **عرض أسلحتي**: انشر أسلحتك للبيع بسعر تحدده.',
+    LINE, '__اختر من القائمة بالأسفل__',
+  ].join('\n'));
+  const menu = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder().setCustomId('cr_bmmenu').setPlaceholder('السوق السوداء')
+      .addOptions(
+        { label: 'شراء ميزة الإخفاء', value: 'stealth', description: `${fmt(STEALTH_PRICE)} ريال - مشترياتك ما تظهر بسجلك` },
+        { label: 'عرض مخدراتي', value: 'drugs', description: 'انشر مخدراتك للبيع بالسوق السوداء' },
+        { label: 'عرض أسلحتي', value: 'weapons', description: 'انشر أسلحتك للبيع بالسوق السوداء' },
+      ),
+  );
+  return { embeds: [embed], components: [menu] };
+}
+
+async function handleBmMenu(i) {
+  const u = i.user.id, g = i.guildId;
+  const v = i.values[0];
+  const db = load();
+  if (v === 'stealth') {
+    const gt = gate(db, g, u); if (gt.error) return await fail(i, gt.error), true;
+    const r = userRec(db, g, u);
+    if (r.stealth) return await fail(i, 'عندك ميزة الإخفاء من قبل.'), true;
+    if (gt.acct.balance < STEALTH_PRICE) return await fail(i, `رصيدك البنكي **غير كافي**.\nالسعر: **${money(STEALTH_PRICE)}**\nرصيدك: **${money(gt.acct.balance)}**.`), true;
+    charge(db, gt, STEALTH_PRICE, 'مشتريات النشاط الإجرامي');
+    r.stealth = true; save(db);
+    return await ok(i, card(['# __Stealth Activated__', '## __تم تفعيل ميزة الإخفاء__', LINE, 'من الحين أي شراء من السوق السوداء **ما يظهر في سجلك** ولا أحد يراقبه.', `رصيدك البنكي: **${money(gt.acct.balance)}**`, LINE].join('\n'))), true;
+  }
+  const r = userRec(db, g, u);
+  return await bmPick(i, r, v === 'drugs' ? 'd' : 'w'), true;
+}
+
 const TRIGGERS = new Set(['-اجرام', '-إجرام', '-الاجرام', '-الإجرام']);
 
 async function onMessage(message, client) {
@@ -300,12 +450,35 @@ const ok = (i, embed, comps = []) => i.reply({ embeds: [embed], components: comp
 const fail = (i, text) => i.reply({ embeds: [errEmbed(text)], flags: EPH });
 
 async function handle(i, client) {
+  if (i.isChatInputCommand()) {
+    if (!['تحديد-روم-سوق-سوداء', 'سوق-سوداء'].includes(i.commandName)) return false;
+    if (!i.guild) { await i.reply({ content: 'الأمر داخل السيرفر فقط.', flags: EPH }); return true; }
+    if (i.commandName === 'سوق-سوداء') {
+      const target = i.options.getChannel('الروم') || i.channel;
+      try { await target.send(blackMarketPanel()); }
+      catch { await i.reply({ embeds: [errEmbed('تعذر الإرسال. تأكد إن البوت يقدر يرسل في الروم.')], flags: EPH }); return true; }
+      await i.reply({ embeds: [card(`# __Black Market__\n## __تم الإرسال__\n${LINE}\nنُشرت لوحة السوق السوداء في ${target}.\n${LINE}`)], flags: EPH });
+      return true;
+    }
+    const ch = i.options.getChannel('الروم');
+    const db = load(); const c = crimeDb(db);
+    c.settings ||= {}; c.settings[i.guild.id] = { ...c.settings[i.guild.id], bmChannel: ch.id }; save(db);
+    await i.reply({ embeds: [card(`# __Black Market__\n## __تم تحديد الروم__\n${LINE}\nعروض السوق السوداء بتنرسل في ${ch}.\n${LINE}`)], flags: EPH });
+    return true;
+  }
   const id = i.customId;
   if (!id || !id.startsWith('cr_')) return false;
-  if (i.guild) { await i.reply({ content: 'نظام الإجرام يشتغل **بالخاص** فقط. اكتب -اجرام للبوت بالخاص.', flags: 64 }); return true; }
+  if (i.isButton() && (id.startsWith('cr_bmbuy:') || id.startsWith('cr_bmcancel:'))) return await handleBm(i, client);
+  if (i.guild && !id.startsWith('cr_bm')) { await i.reply({ content: 'نظام الإجرام يشتغل **بالخاص** فقط. اكتب -اجرام للبوت بالخاص.', flags: 64 }); return true; }
   const u = i.user.id;
-  const g = guildFor(client, u);
+  let g;
+  if (i.guild) { // لوحة السوق السوداء داخل السيرفر
+    const db0 = load();
+    const ready = db0.ids?.[`${i.guildId}:${u}`]?.status === 'accepted' && db0.bank?.accounts?.[`${i.guildId}:${u}`];
+    g = ready ? i.guildId : null;
+  } else g = guildFor(client, u);
   if (!g) { await fail(i, 'لازم تكون عندك **هوية مقبولة** و**حساب بنكي** بالسيرفر.'); return true; }
+  if (i.isStringSelectMenu() && id === 'cr_bmmenu') return await handleBmMenu(i);
 
   /* ---- القائمة الرئيسية ---- */
   if (i.isStringSelectMenu() && id === 'cr_main') {
@@ -348,6 +521,7 @@ async function handle(i, client) {
     if (v === 'buy') return await ok(i, card('# __Buy Resources__\n## __شراء موارد التصنيع__\n' + LINE + '\n' + W_RES.map(x => `> **${x.name}**: ${fmt(x.price)} ريال للوحدة`).join('\n')),
       [pickMenu('cr_wres', 'اختر المورد', W_RES, x => `${fmt(x.price)} ريال للوحدة`)]), true;
     if (v === 'craft') return await i.showModal(qtyModal('cr_wcraftq', 'تصنيع pistol', 'عدد الدفعات', '1')), true;
+    if (v === 'bm') return await bmPick(i, r, 'w'), true;
     if (v === 'sell') return await i.showModal(qtyModal('cr_wsellq', 'بيع pistol', 'عدد القطع', '1')), true;
     if (v === 'give') return await i.showModal(new ModalBuilder().setCustomId('cr_wgiveq').setTitle('إعطاء سلاح').addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('target').setLabel('آيدي اللاعب أو اسمه').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(60)),
@@ -367,6 +541,7 @@ async function handle(i, client) {
       [pickMenu('cr_dres', 'اختر المادة', D_RES, x => `${fmt(x.price)} ريال للوحدة`)]), true;
     if (v === 'craft') return await ok(i, card('# __Craft__\n## __تصنيع المواد__\n' + LINE + '\n' + DRUGS.map(d => `> **${d.name}** (${d.danger}) | الدفعة: ${needText(d.need, D_RES)} = ${d.yield} كيلو | البيع ${fmt(d.sell)}`).join('\n')),
       [pickMenu('cr_dcraft', 'اختر النوع', DRUGS, d => `${d.danger} | الدفعة تطلع ${d.yield} كيلو`)]), true;
+    if (v === 'bm') return await bmPick(i, r, 'd'), true;
     if (v === 'sell') {
       const owned = DRUGS.filter(d => r.drugs[d.id]);
       if (!owned.length) return await fail(i, 'ما عندك مخزون تبيعه.'), true;
@@ -374,6 +549,14 @@ async function handle(i, client) {
         [pickMenu('cr_dsell', 'اختر النوع', owned, d => `عندك ${fmt(r.drugs[d.id])} كيلو | ${fmt(d.sell)} للكيلو`)]), true;
     }
     return true;
+  }
+
+  if (i.isStringSelectMenu() && id === 'cr_bmpick') {
+    const [kind, item] = i.values[0].split(':');
+    return await i.showModal(new ModalBuilder().setCustomId(`cr_bmq:${kind}:${item}`).setTitle(`عرض ${bmItem(kind, item)?.name || ''}`).addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel(`الكمية (${bmUnit(kind)})`).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('price').setLabel('السعر الإجمالي للعرض').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15).setPlaceholder('مثال: 500000')),
+    )), true;
   }
 
   /* ---- اختيارات تفتح مودال الكمية ---- */
@@ -399,6 +582,13 @@ async function handle(i, client) {
         return await i.editReply({ embeds: [errEmbed('تعذر إرسال الرسالة. تأكد إن البوت يشوف الروم ويقدر يرسل فيه ويمنشن الرتبة.')] }), true;
       }
       return await i.editReply({ embeds: [card('# __Sent__\n## __تم الإرسال__\n' + LINE + '\nوصلت رسالتك إلى المدينة.\n' + LINE)] }), true;
+    }
+    if (id.startsWith('cr_bmq:')) {
+      const [, kind, item] = id.split(':');
+      await i.deferReply({ flags: EPH });
+      const res = await bmList(i, client, g, u, kind, item, i.fields.getTextInputValue('qty'), i.fields.getTextInputValue('price'));
+      if (res.error) return await i.editReply({ embeds: [errEmbed(res.error)] }), true;
+      return await i.editReply({ embeds: [card(['# __Listed__', '## __تم نشر العرض__', LINE, `نُشر عرضك بالسوق السوداء باسم **مجهول**.`, `الكمية: **${fmt(res.l.qty)} ${bmUnit(kind)}** | السعر: **${money(res.l.price)}**`, 'البضاعة محجوزة لين ينباع العرض أو تسحبه.', LINE].join('\n'))] }), true;
     }
     const [kind, arg] = id.split(':');
     const qty = i.fields.getTextInputValue('qty');
@@ -444,4 +634,4 @@ async function handle(i, client) {
   return false;
 }
 
-module.exports = { handle, onMessage, WEAPONS, DRUGS };
+module.exports = { handle, onMessage, commands, WEAPONS, DRUGS };

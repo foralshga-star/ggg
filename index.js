@@ -64,7 +64,7 @@ const commands = [
     .addRoleOption(o => o.setName('رتبة-المراجعين').setDescription('رتبة الإدارة اللي تقبل الحذف (اختياري، الافتراضي رتبة مراجعين الشخصيات)'))
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
-].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands).concat(companies.commands).concat(rp.commands).concat(adminPoints.commands);
+].concat(identity.commands).map(c => c.toJSON()).concat(bank.commands).concat(activation.commands).concat(trading.commands).concat(invest.commands).concat(companies.commands).concat(rp.commands).concat(adminPoints.commands).concat(crime.commands);
 
 /* ===================== واجهات ===================== */
 function panelRow() {
