@@ -111,7 +111,7 @@ function drugMenu() {
         { label: 'شراء مواد', value: 'buy', description: 'مواد التصنيع' },
         { label: 'تصنيع مواد', value: 'craft', description: 'اختر النوع وكمية الكيلو' },
         { label: 'عرض مخزوني', value: 'inv', description: 'اللي صنعته' },
-        { label: 'بيع مواد', value: 'sell', description: 'بيع مخزونك وإيداع المبلغ ببنكك' },
+        { label: 'بيع مواد', value: 'sell', description: 'بيع مخزونك واستلام المبلغ كاش' },
       ),
   );
 }
@@ -227,10 +227,13 @@ function opSell(g, u, kind, itemId, qtyText) {
   const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
   if ((bag[itemId] || 0) < q.value) return { error: `ما عندك الكمية.\nعندك: **${fmt(bag[itemId] || 0)}**.` };
   const total = item.sell * q.value;
-  if (!pay(gt, total, `بيع ${fmt(q.value)} ${kind === 'w' ? '' : 'كيلو '}${item.name}`)) return { error: 'ما نقدر نودع هذا المبلغ ببنكك.' };
+  if (kind === 'd') { // فلوس المخدرات كاش: ما تنسجل في كشف الحساب ولا اللوق
+    if ((Number(gt.acct.cash) || 0) + total > bank.api.MAX_BALANCE) return { error: 'ما نقدر نضيف هذا المبلغ لكاشك.' };
+    gt.acct.cash = (Number(gt.acct.cash) || 0) + total;
+  } else if (!pay(gt, total, `بيع ${fmt(q.value)} ${item.name}`)) return { error: 'ما نقدر نودع هذا المبلغ ببنكك.' };
   bag[itemId] -= q.value; if (!bag[itemId]) delete bag[itemId];
   save(db);
-  return { item, qty: q.value, total, balance: gt.acct.balance };
+  return { item, qty: q.value, total, cash: kind === 'd', balance: gt.acct.balance };
 }
 
 async function opGiveWeapon(client, g, u, targetText, qtyText) {
@@ -424,8 +427,8 @@ async function handle(i, client) {
       const res = opSell(g, u, kind === 'cr_wsellq' ? 'w' : 'd', kind === 'cr_wsellq' ? 'pistol' : arg, qty);
       if (res.error) return await fail(i, res.error), true;
       return await ok(i, card(['# __Sold__', '## __تمت عملية البيع__', LINE,
-        `بعت **${fmt(res.qty)} ${res.item.name}** وانودع لبنكك **${money(res.total)}**.`,
-        `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))), true;
+        res.cash ? `بعت **${fmt(res.qty)} كيلو ${res.item.name}** واستلمت **${money(res.total)}** كاش.` : `بعت **${fmt(res.qty)} ${res.item.name}** وانودع لبنكك **${money(res.total)}**.`,
+        res.cash ? 'الفلوس انضافت لكاشك، أودعها بالبنك من خيار **إيداع**.' : `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))), true;
     }
     if (kind === 'cr_wgiveq') {
       await i.deferReply({ flags: EPH });

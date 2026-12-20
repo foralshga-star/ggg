@@ -26,6 +26,16 @@ const OIL_FACTORY_PRICE = 500000; // سعر شراء مصنع النفط
 const OIL_COST_PER_BARREL = 280; // تكلفة إنتاج البرميل الواحد
 const OIL_BATCH_COST = OIL_BARRELS_PER_BATCH * OIL_COST_PER_BARREL; // 28,000 ريال لكل دفعة أساسية
 const OIL_UPGRADED_BATCH_COST = OIL_UPGRADED_BARRELS_PER_BATCH * OIL_COST_PER_BARREL; // 280,000 ريال لكل دفعة مطورة
+const OIL_SUPER_PRICE = 10000000; // المصنع الفائق: يُدفع من خزنة النفط
+const OIL_SUPER_PRODUCTION_MS = 60 * 1000; // المصنع الفائق: 10,000 برميل كل دقيقة
+const OIL_SUPER_BARRELS_PER_BATCH = 10000;
+const MAX_EMPLOYEES = 20; // أقصى عدد موظفين لكل شركة
+const SALARY_ALERT_COOLDOWN_MS = 15 * 60 * 1000; // أقل مدة بين تنبيهات الرواتب
+function oilSpec(f) {
+  if (f?.super) return { ms: OIL_SUPER_PRODUCTION_MS, qty: OIL_SUPER_BARRELS_PER_BATCH, label: 'دقيقة' };
+  if (f?.upgraded) return { ms: OIL_UPGRADED_PRODUCTION_MS, qty: OIL_UPGRADED_BARRELS_PER_BATCH, label: '10 دقائق' };
+  return { ms: OIL_PRODUCTION_MS, qty: OIL_BARRELS_PER_BATCH, label: '5 دقائق' };
+}
 const OIL_TARGET_PROFIT = 20; // أقل ربح مستهدف للبرميل؛ وقد يرتفع إلى 30 حسب السوق
 const OIL_PRICE_MIN = 300; // أقل سعر بيع: 280 تكلفة + 20 ربح
 const OIL_PRICE_MAX = 310; // أعلى سعر بيع: 280 تكلفة + 30 ربح
@@ -174,7 +184,7 @@ function cdb(db) {
     factory.upgraded = factory.upgraded === true;
     factory.treasury = Math.max(0, Number(factory.treasury) || 0);
     factory.totalProduced = Math.max(0, Number(factory.totalProduced) || Number(co.made) || 0);
-    if (!Number(factory.nextProductionAt)) factory.nextProductionAt = Date.now() + (factory.upgraded ? OIL_UPGRADED_PRODUCTION_MS : OIL_PRODUCTION_MS);
+    if (!Number(factory.nextProductionAt)) factory.nextProductionAt = Date.now() + (oilSpec(factory).ms);
     if (!Number(factory.nextOrderAt)) factory.nextOrderAt = Date.now() + OIL_ORDER_MIN_MS;
     if (!Number.isFinite(Number(factory.ordersSent))) factory.ordersSent = 0;
     const finished = co.inv?.prod?.crude;
@@ -412,6 +422,32 @@ const OIL_COUNTRIES = ['اليابان', 'الصين', 'الهند', 'كوريا
 // قفل يمنع تداخل دورات الإنتاج إذا استغرق إرسال رسالة التصدير وقتاً.
 let oilTickRunning = false;
 
+// رواتب الموظفين: تُدفع من خزنة النفط مع كل دفعة إنتاج، والنقص ينتج تنبيه فقط.
+function runPayroll(db, C, co, now, alerts) {
+  const g = co.guildId, owner = co.owner;
+  const payer = Object.values(C.companies).filter(c => c.owner === owner && c.guildId === g && c.sector === 'oil' && c.factory?.paid === true)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0];
+  if (!payer || payer.id !== co.id) return false;
+  const staff = [];
+  for (const c of Object.values(C.companies)) if (c.owner === owner && c.guildId === g) for (const e of c.employees || []) staff.push({ e, c });
+  if (!staff.length) return false;
+  const unpaid = [];
+  for (const { e, c } of staff) {
+    const acct = db.bank?.accounts?.[`${g}:${e.userId}`];
+    const t = Math.max(0, Number(co.factory.treasury) || 0);
+    if (!acct) { unpaid.push(`${e.name} (ما عنده حساب بنكي)`); continue; }
+    if (t < e.salary) { unpaid.push(`${e.name} - ${money(e.salary)} (${c.name})`); continue; }
+    co.factory.treasury = t - e.salary;
+    acct.balance += e.salary;
+    pushTx(acct, { type: 'company_salary', amount: e.salary, ref: genRef(), note: `راتب من شركة ${c.name}` });
+  }
+  if (unpaid.length && now - (Number(co.factory.lastSalaryAlertAt) || 0) >= SALARY_ALERT_COOLDOWN_MS) {
+    co.factory.lastSalaryAlertAt = now;
+    alerts.push({ ownerId: owner, companyName: co.name, unpaid, treasury: Math.max(0, Number(co.factory.treasury) || 0) });
+  }
+  return true;
+}
+
 // ينتج المصنع 100 برميل جاهز كل خمس دقائق. تكلفة الدفعة 28,000 ريال (280 للبرميل).
 async function oilTick(client) {
   if (oilTickRunning) return;
@@ -420,6 +456,7 @@ async function oilTick(client) {
     const db = load(), C = cdb(db), now = Date.now();
     let changed = false;
     const notifications = [];
+    const salaryAlerts = [];
     for (const co of Object.values(C.companies)) {
       if (co.sector !== 'oil') continue;
       co.factory ||= { purchasePrice: OIL_FACTORY_PRICE, paid: false, paymentVerified: false, totalProduced: co.made || 0, productionBatches: 0, nextProductionAt: now + OIL_PRODUCTION_MS, nextOrderAt: now + OIL_ORDER_MIN_MS, ordersSent: 0 };
@@ -432,8 +469,8 @@ async function oilTick(client) {
         if (co.factory.lastProductionStatus !== 'manually_paused') { co.factory.lastProductionStatus = 'manually_paused'; changed = true; }
         continue;
       }
-      const productionInterval = co.factory.upgraded ? OIL_UPGRADED_PRODUCTION_MS : OIL_PRODUCTION_MS;
-      const productionQty = co.factory.upgraded ? OIL_UPGRADED_BARRELS_PER_BATCH : OIL_BARRELS_PER_BATCH;
+      const productionInterval = oilSpec(co.factory).ms;
+      const productionQty = oilSpec(co.factory).qty;
       const productionCost = productionQty * OIL_COST_PER_BARREL;
       if (!Number(co.factory.nextProductionAt)) co.factory.nextProductionAt = now + productionInterval;
 
@@ -456,6 +493,7 @@ async function oilTick(client) {
           co.factory.lastProductionStatus = co.factory.useTreasury === false ? 'treasury_mode_disabled' : 'treasury_insufficient';
         }
         co.factory.nextProductionAt = now + productionInterval;
+        runPayroll(db, C, co, now, salaryAlerts);
         changed = true;
       }
 
@@ -490,6 +528,18 @@ async function oilTick(client) {
 
     // احفظ الإنتاج والطلبات قبل أي اتصال خارجي حتى لا تضيع تحديثات السوق أو تحدث دفعة مكررة.
     if (changed) save(db);
+
+    for (const al of salaryAlerts) {
+      try {
+        if (!client) break;
+        const owner = await client.users.fetch(al.ownerId);
+        await owner.send({ embeds: [ccard(['# __Payroll Alert__', '## __تنبيه رواتب الموظفين__', LINE,
+          `خزنة النفط في **${al.companyName}** ما كفت لدفع رواتب بعض الموظفين.`,
+          `**رصيد الخزنة الحالي:** ${money(al.treasury)}`,
+          '**لم يُدفع لهم:**', ...al.unpaid.map(x => `> ${x}`), LINE,
+          'أضف أموال إلى خزنة النفط وتنصرف الرواتب مع الدفعة القادمة.'].join('\n'))] });
+      } catch (e) { console.warn('تعذر إرسال تنبيه الرواتب:', e.message); }
+    }
 
     for (const notice of notifications) {
       try {
@@ -690,12 +740,15 @@ function companyManageEmbed(db, co) {
     const next = Math.max(0, Number(co.factory?.nextProductionAt || 0) - Date.now());
     const status = co.factory?.lastProductionStatus === 'insufficient_funds' ? 'متوقف مؤقتاً: الرصيد لا يكفي لتكلفة الدفعة' : co.factory?.lastProductionStatus === 'account_unavailable' ? 'متوقف مؤقتاً: الحساب البنكي غير متاح' : 'يعمل تلقائياً';
     const paidText = co.factory?.paid === true ? 'مدفوع ومفعّل' : 'غير مفعّل — لم يتم إثبات دفع 500,000 ريال';
-    lines.push(`**سعر المصنع:** ${money(OIL_FACTORY_PRICE)}`, `**حالة الشراء:** ${paidText}`, `**حالة الإنتاج:** ${co.factory?.paid === true ? status : 'متوقف حتى إثبات شراء المصنع'}`, `**تطوير المصنع:** ${co.factory?.upgraded ? 'مطوّر' : `أساسي (التطوير ${money(OIL_UPGRADE_PRICE)})`}`, `**الإنتاج:** ${fmt(co.factory?.upgraded ? OIL_UPGRADED_BARRELS_PER_BATCH : OIL_BARRELS_PER_BATCH)} برميل كل ${co.factory?.upgraded ? '10 دقائق' : '5 دقائق'}`, `**تكلفة البرميل:** ${money(OIL_COST_PER_BARREL)}`, `**تكلفة كل دفعة:** ${money(co.factory?.upgraded ? OIL_UPGRADED_BATCH_COST : OIL_BATCH_COST)}`, `**المخزون الجاهز:** ${fmt(slot?.qty || 0)} برميل`, `**إجمالي الإنتاج:** ${fmt(co.factory?.totalProduced || co.made || 0)} برميل`, `**السعر الحالي:** ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} للبرميل`, `**الربح المتوقع:** 20–30 ريالاً للبرميل`, `**الدفعة القادمة:** ${Math.ceil(next / 1000)} ثانية تقريباً`, `**طلبات التصدير:** ${fmt(co.factory?.ordersSent || 0)}`, `**حالة التصنيع التلقائي:** ${co.factory?.autoProductionEnabled === false ? 'متوقف' : 'يعمل'}`, `**خزنة النفط:** ${money(co.factory?.treasury || 0)}`, `**مصدر تكلفة الإنتاج:** خزنة النفط فقط (لا يُسحب من رصيدك البنكي)`, LINE, 'تكلفة كل دفعة 28,000 ريال، ويحتاج المصنع رصيدًا كافيًا في خزنة النفط.');
+    lines.push(`**سعر المصنع:** ${money(OIL_FACTORY_PRICE)}`, `**حالة الشراء:** ${paidText}`, `**حالة الإنتاج:** ${co.factory?.paid === true ? status : 'متوقف حتى إثبات شراء المصنع'}`, `**تطوير المصنع:** ${co.factory?.upgraded ? 'مطوّر' : `أساسي (التطوير ${money(OIL_UPGRADE_PRICE)})`}`, `**الإنتاج:** ${fmt(oilSpec(co.factory).qty)} برميل كل ${oilSpec(co.factory).label}`, `**تكلفة البرميل:** ${money(OIL_COST_PER_BARREL)}`, `**تكلفة كل دفعة:** ${money(oilSpec(co.factory).qty * OIL_COST_PER_BARREL)}`, `**المخزون الجاهز:** ${fmt(slot?.qty || 0)} برميل`, `**إجمالي الإنتاج:** ${fmt(co.factory?.totalProduced || co.made || 0)} برميل`, `**السعر الحالي:** ${money(C.prod['oil.crude']?.price || OIL_PRICE_MIN)} للبرميل`, `**الربح المتوقع:** 20–30 ريالاً للبرميل`, `**الدفعة القادمة:** ${Math.ceil(next / 1000)} ثانية تقريباً`, `**طلبات التصدير:** ${fmt(co.factory?.ordersSent || 0)}`, `**حالة التصنيع التلقائي:** ${co.factory?.autoProductionEnabled === false ? 'متوقف' : 'يعمل'}`, `**خزنة النفط:** ${money(co.factory?.treasury || 0)}`, `**مصدر تكلفة الإنتاج:** خزنة النفط فقط (لا يُسحب من رصيدك البنكي)`, LINE, 'تكلفة كل دفعة 28,000 ريال، ويحتاج المصنع رصيدًا كافيًا في خزنة النفط.');
   } else {
     const res = ind.resources.map(r => `${r.name}: ${fmt(co.inv.res[r.id]?.qty || 0)}`).join(' | ') || 'لا توجد موارد';
     const prod = ind.products.map(p => `${p.name}: ${fmt(co.inv.prod[p.id]?.qty || 0)}`).join(' | ');
     lines.push(`**الموارد:** ${res}`, `**المنتجات:** ${prod}`, `**الإيرادات:** ${money(co.revenue || 0)}`, `**الربح:** ${money(Math.round(co.profit || 0))}`);
   }
+  const staffList = co.employees || [];
+  if (staffList.length) lines.push(LINE, `**الموظفون (${staffList.length}):**`, ...staffList.map(e => `> ${e.name} - راتب ${money(e.salary)} لكل دفعة`));
+  if (co.sector === 'oil' && co.factory?.super) lines.push(LINE, `**المصنع الفائق:** ${fmt(OIL_SUPER_BARRELS_PER_BATCH)} برميل كل دقيقة (تكلفة الدفعة ${money(OIL_SUPER_BARRELS_PER_BATCH * OIL_COST_PER_BARREL)} من الخزنة)`);
   return ccard(lines.join('\n'));
 }
 
@@ -703,10 +756,12 @@ function companyActionRow(co) {
   const opts = [{ label: 'عرض التفاصيل', value: 'details', description: 'عرض حالة الشركة والمخزون' }, { label: 'عرض مواردي', value: 'resources', description: 'عرض كميات الموارد والمنتجات المتوفرة' }];
   if (co.sector === 'oil') {
     opts.push({ label: 'بيع براميل النفط', value: 'sell', description: 'بيع النفط المتوفر بسعر السوق' }, { label: 'إيقاف التصنيع التلقائي', value: 'oil_pause', description: 'إيقاف إنتاج 100 برميل كل 5 دقائق' }, { label: 'تشغيل التصنيع التلقائي', value: 'oil_resume', description: 'استئناف الإنتاج من خزنة النفط' }, { label: 'إضافة أموال إلى خزنة النفط', value: 'oil_deposit', description: 'إيداع مبلغ من رصيدك البنكي في خزنة المصنع' });
+    if (!co.factory?.super) opts.push({ label: 'مصنع فائق - 10,000,000 ريال', value: 'oil_super', description: 'إنتاج 10,000 برميل كل دقيقة، يلزم خزنة ممتلئة' });
     if (!co.factory?.upgraded) opts.push({ label: 'تطوير مصنع النفط - 1,000,000 ريال', value: 'oil_upgrade', description: 'إنتاج 1000 برميل كل 10 دقائق مقابل 280,000 من الخزنة لكل دفعة' });
   } else {
     opts.push({ label: 'شراء موارد', value: 'buy', description: 'شراء موارد لهذه الشركة' }, { label: 'تصنيع منتجات', value: 'craft', description: 'تصنيع منتجات هذه الشركة' }, { label: 'بيع منتجات', value: 'sell', description: 'بيع منتجات هذه الشركة' });
   }
+  opts.push({ label: 'إضافة موظف', value: 'emp_add', description: 'اسم الموظف من الهوية وراتبه لكل دفعة' }, { label: 'فصل موظف', value: 'emp_fire', description: 'إزالة موظف من الشركة' });
   opts.push({ label: 'العودة إلى شركاتي', value: 'back', description: 'اختيار شركة أخرى' });
   return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`co_company_action:${co.id}`).setPlaceholder('اختر عملية لإدارة الشركة').addOptions(opts));
 }
@@ -743,10 +798,27 @@ async function handleCompanyAction(i) {
     save(db);
     return i.update({ embeds: [ccard(['# __Oil Factory Upgrade__', '## __تم تطوير مصنع النفط بنجاح__', LINE, `**تكلفة التطوير:** ${money(OIL_UPGRADE_PRICE)}`, '**الإنتاج الجديد:** 1,000 برميل كل 10 دقائق', `**تكلفة الدفعة:** ${money(OIL_UPGRADED_BATCH_COST)}`, `**رصيد الخزنة المتبقي:** ${money(co.factory.treasury)}`, '**ملاحظة:** تكاليف الإنتاج تُخصم من خزنة النفط فقط.'].join('\n'))], components: [companyActionRow(co)] });
   }
+  if (co.sector === 'oil' && action === 'oil_super') {
+    co.factory ||= {};
+    if (co.factory.paid !== true) return i.reply({ embeds: [errEmbed('لا يمكن شراء المصنع الفائق قبل إثبات شراء المصنع الأساسي.')], flags: EPH });
+    if (co.factory.super) return i.reply({ embeds: [errEmbed('عندك المصنع الفائق بالفعل.')], flags: EPH });
+    const treasury = Math.max(0, Number(co.factory.treasury) || 0);
+    if (treasury < OIL_SUPER_PRICE) return i.reply({ embeds: [errEmbed(`خزنة النفط لا تكفي. تحتاج ${money(OIL_SUPER_PRICE)}، والمتوفر ${money(treasury)}.`)], flags: EPH });
+    co.factory.treasury = treasury - OIL_SUPER_PRICE;
+    co.factory.super = true;
+    co.factory.superAt = Date.now();
+    co.factory.superRef = genRef();
+    co.factory.nextProductionAt = Date.now() + OIL_SUPER_PRODUCTION_MS;
+    co.factory.lastProductionStatus = 'upgraded';
+    save(db);
+    return i.update({ embeds: [ccard(['# __Super Oil Factory__', '## __تم شراء المصنع الفائق__', LINE, `**التكلفة:** ${money(OIL_SUPER_PRICE)}`, `**الإنتاج:** ${fmt(OIL_SUPER_BARRELS_PER_BATCH)} برميل كل دقيقة`, `**تكلفة كل دفعة:** ${money(OIL_SUPER_BARRELS_PER_BATCH * OIL_COST_PER_BARREL)} تنخصم من خزنة النفط`, `**رصيد الخزنة المتبقي:** ${money(co.factory.treasury)}`, LINE, 'خل الخزنة مليانة عشان المصنع يكمل الإنتاج، وإذا نقصت يتوقف مؤقتاً.'].join('\n'))], components: [companyActionRow(co)] });
+  }
+  if (action === 'emp_add') return i.showModal(textModal(`co_emp_add:${co.id}`, 'إضافة موظف', [{ id: 'name', label: 'اسم الموظف في الهوية', max: 60 }, { id: 'salary', label: 'الراتب لكل دفعة', max: 12, placeholder: 'مثال: 50000' }]));
+  if (action === 'emp_fire') return i.showModal(textModal(`co_emp_fire:${co.id}`, 'فصل موظف', [{ id: 'name', label: 'اسم الموظف في الهوية', max: 60 }]));
   if (co.sector === 'oil' && ['oil_pause', 'oil_resume'].includes(action)) {
     co.factory ||= {}; co.factory.autoProductionEnabled = action === 'oil_resume';
     co.factory.lastProductionStatus = action === 'oil_resume' ? 'resumed' : 'manually_paused';
-    if (action === 'oil_resume') co.factory.nextProductionAt = Date.now() + (co.factory.upgraded ? OIL_UPGRADED_PRODUCTION_MS : OIL_PRODUCTION_MS);
+    if (action === 'oil_resume') co.factory.nextProductionAt = Date.now() + (oilSpec(co.factory).ms);
     save(db);
     return i.update({ embeds: [companyManageEmbed(db, co)], components: [companyActionRow(co)] });
   }
@@ -1100,6 +1172,35 @@ async function handleModal(i, client) {
   if (id.startsWith('co_transfer:')) { const [, cid, pid] = id.split(':'); return createTransferOffer(i, client, cid, pid); }
   if (id.startsWith('co_asset_transfer:')) return createAssetTransferOffer(i, client, id.split(':')[1]);
 
+  if (id.startsWith('co_emp_add:') || id.startsWith('co_emp_fire:')) {
+    const adding = id.startsWith('co_emp_add:');
+    const db = load(), C = cdb(db), co = C.companies[id.split(':')[1]];
+    if (!co || co.guildId !== g || co.owner !== u) return i.editReply({ embeds: [errEmbed('هذه الشركة ليست ضمن شركاتك.')] });
+    co.employees ||= [];
+    const n = norm(i.fields.getTextInputValue('name'));
+    if (!n) return i.editReply({ embeds: [errEmbed('اكتب اسم الموظف.')] });
+    if (!adding) {
+      const idx = co.employees.findIndex(e => norm(e.name) === n) >= 0 ? co.employees.findIndex(e => norm(e.name) === n) : co.employees.findIndex(e => norm(e.name).includes(n));
+      if (idx < 0) return i.editReply({ embeds: [errEmbed('ما لقيت موظف بهذا الاسم في هذي الشركة.')] });
+      const [gone] = co.employees.splice(idx, 1); save(db);
+      return i.editReply({ embeds: [ccard(['# __Employee Removed__', '## __تم فصل الموظف__', LINE, `تم فصل **${gone.name}** من **${co.name}**.`, LINE].join('\n'))] });
+    }
+    const salary = Number(normDigits(String(i.fields.getTextInputValue('salary'))).replace(/[,،٬\s]/g, ''));
+    if (!Number.isSafeInteger(salary) || salary < 1 || salary > 100000000) return i.editReply({ embeds: [errEmbed('اكتب راتب صحيح بالأرقام.')] });
+    if (co.employees.length >= MAX_EMPLOYEES) return i.editReply({ embeds: [errEmbed(`وصلت الحد الأقصى (${MAX_EMPLOYEES} موظف).`)] });
+    const pool = Object.entries(db.ids || {}).filter(([k, r]) => k.startsWith(`${g}:`) && r?.status === 'accepted' && r.name && r.userId);
+    let hit = pool.filter(([, r]) => norm(r.name) === n);
+    if (!hit.length) hit = pool.filter(([, r]) => norm(r.name).includes(n));
+    if (!hit.length) return i.editReply({ embeds: [errEmbed('ما لقيت هوية مقبولة بهذا الاسم. اكتب الاسم مثل ما هو بالهوية.')] });
+    if (hit.length > 1) return i.editReply({ embeds: [errEmbed('أكثر من هوية تطابق هذا الاسم، اكتب الاسم الثلاثي كامل.')] });
+    const rec = hit[0][1];
+    if (rec.userId === u) return i.editReply({ embeds: [errEmbed('ما تقدر توظف نفسك.')] });
+    if (Object.values(C.companies).some(c => (c.employees || []).some(e => e.userId === rec.userId && c.owner === u))) return i.editReply({ embeds: [errEmbed('هذا الموظف مسجل عندك بالفعل في إحدى شركاتك.')] });
+    co.employees.push({ userId: rec.userId, name: rec.name, salary, addedAt: Date.now() });
+    save(db);
+    return i.editReply({ embeds: [ccard(['# __Employee Added__', '## __تمت إضافة الموظف__', LINE, `**الاسم:** ${rec.name}`, `**الشركة:** ${co.name}`, `**الراتب:** ${money(salary)} لكل دفعة`, '**مصدر الراتب:** خزنة النفط', LINE].join('\n'))] });
+  }
+
   if (id.startsWith('co_oil_deposit:')) {
     const cid = id.split(':')[1], db = load(), C = cdb(db), co = C.companies[cid];
     if (!co || co.guildId !== g || co.owner !== u || co.sector !== 'oil') return i.editReply({ embeds: [errEmbed('مصنع النفط غير موجود أو ليس ملكك.')] });
@@ -1188,7 +1289,7 @@ async function handle(i, client) {
   if (i.isButton() && i.customId === 'co_deeds') { await handleDeeds(i); return true; }
   if (i.isButton() && (i.customId.startsWith('co_transfer_accept:') || i.customId.startsWith('co_transfer_reject:'))) { await handleTransferButton(i); return true; }
   if (i.isButton() && (i.customId.startsWith('co_oil_ship:') || i.customId.startsWith('co_oil_skip:'))) { await handleOilExport(i); return true; }
-  if (i.isModalSubmit() && (i.customId === 'co_stock' || i.customId.startsWith('co_oil_deposit:') || i.customId.startsWith('co_name:') || i.customId.startsWith('co_q:') || i.customId.startsWith('co_transfer:') || i.customId.startsWith('co_asset_transfer:'))) { await handleModal(i, client); return true; }
+  if (i.isModalSubmit() && (i.customId === 'co_stock' || i.customId.startsWith('co_oil_deposit:') || i.customId.startsWith('co_emp_add:') || i.customId.startsWith('co_emp_fire:') || i.customId.startsWith('co_name:') || i.customId.startsWith('co_q:') || i.customId.startsWith('co_transfer:') || i.customId.startsWith('co_asset_transfer:'))) { await handleModal(i, client); return true; }
   return false;
 }
 

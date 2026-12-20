@@ -27,9 +27,9 @@ const TX_LABEL = {
   loan_in: 'إيداع قرض', admin_add: 'إضافة من الإدارة', admin_remove: 'خصم من الإدارة', zero: 'تصفير الحساب',
   gift: 'هدية من الدولة', distribute: 'توزيع مالي من الدولة', trade_buy: 'شراء أسهم', trade_sell: 'بيع أسهم',
   loan_pay: 'تسديد قرض', tax_pay: 'دفع ضرائب الدولة', state_fee: 'رسوم الدولة (مستثمر)', invest_out: 'استثمار', invest_in: 'عائد استثمار', company_income: 'إيراد شركتك (أسهم)', company_rise: 'قسمة ارتفاع سهم شركتك',
-  co_res: 'شراء موارد (شركة)', co_sale: 'بيع منتجات (شركة)', crime_buy: 'مشتريات النشاط الإجرامي', crime_sell: 'مبيعات النشاط الإجرامي',
+  co_res: 'شراء موارد (شركة)', co_sale: 'بيع منتجات (شركة)', crime_buy: 'مشتريات النشاط الإجرامي', company_salary: 'راتب شركة', crime_sell: 'مبيعات النشاط الإجرامي',
 };
-const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-', gift: '+', distribute: '+', trade_buy: '-', trade_sell: '+', loan_pay: '-', tax_pay: '-', state_fee: '-', invest_out: '-', invest_in: '+', company_income: '+', company_rise: '+', co_res: '-', co_sale: '+', crime_buy: '-', crime_sell: '+' };
+const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-', gift: '+', distribute: '+', trade_buy: '-', trade_sell: '+', loan_pay: '-', tax_pay: '-', state_fee: '-', invest_out: '-', invest_in: '+', company_income: '+', company_rise: '+', co_res: '-', co_sale: '+', crime_buy: '-', crime_sell: '+', company_salary: '+' };
 const LOAN_LABEL = { pending: 'قيد المراجعة', accepted: 'مقبول', rejected: 'مرفوض', cancelled: 'ملغي' };
 const TAX_RATE = 0.25;                       // ضريبة الدولة: 25% من كل ربح
 const TAX_GRACE = 24 * 3600 * 1000;          // مهلة دفع الضريبة قبل إيقاف الخدمات
@@ -790,7 +790,7 @@ async function handleMenu(i, client) {
     await blog(g, 'عرض الحساب البنكي', [who(db, g.id, u.id), ibanF(gt.acct), { name: 'الرصيد', value: money(gt.acct.balance), inline: true }]);
   } else if (choice === 'cash') {
     await i.editReply({ embeds: [cashEmbed(gt.acct, gt.idr)] });
-    await blog(g, 'عرض رصيد الكاش', [who(db, g.id, u.id), ibanF(gt.acct), { name: 'الكاش', value: money(gt.acct.cash), inline: true }]);
+    // عرض الكاش خاص بصاحبه: ما ينسجل في اللوق
   } else if (choice === 'statement') {
     await i.editReply({ embeds: [customerStatement(db, gt.acct, gt.idr)] });
     await blog(g, 'عرض كشف الحساب', [who(db, g.id, u.id), ibanF(gt.acct)]);
@@ -869,7 +869,7 @@ async function handleCustomerModal(i, client) {
     ]);
     await i.editReply({ embeds: [e] });
     await dmUser(client, u.id, e);
-    await blog(g, dep ? 'إيداع (كاش إلى بنك)' : 'سحب (بنك إلى كاش)', [
+    if (dep) await blog(g, 'إيداع (كاش إلى بنك)', [
       who(load(), g.id, u.id), ibanF(r.acct), { name: 'المبلغ', value: money(am.value), inline: true },
       { name: 'رقم العملية', value: `\`${r.ref}\``, inline: true },
     ]);
