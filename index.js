@@ -27,6 +27,7 @@ const invest = require('./invest');
 const companies = require('./companies');
 const rp = require('./rp');
 const adminPoints = require('./admin_points');
+const crime = require('./crime');
 const key = (g, u) => `${g}:${u}`;
 const imgPath = (g, u) => path.join(IMG_DIR, `${g}_${u}.png`);
 
@@ -481,6 +482,7 @@ async function runQuestions(user, guild, dm) {
 /* ===================== التفاعلات ===================== */
 const mainHandler = async interaction => {
   try {
+    if (await crime.handle(interaction)) return;
     if (await identity.handle(interaction, client)) return;
     if (await bank.handle(interaction, client)) return;
     if (await trading.handle(interaction, client)) return;
@@ -849,7 +851,9 @@ process.on('uncaughtException', e => console.error('uncaughtException:', e));
 client.on(Events.MessageCreate, async message => {
   try {
     if (message.author.bot || message.guild) return;
-    if (message.content.trim().toLowerCase() !== '-drft') return;
+    const command = message.content.trim().toLowerCase();
+    if (command === '-اجرام-') return crime.handleDmCommand(message);
+    if (command !== '-drft') return;
     await trading.handleOwnerMessage(message);
   } catch (e) { console.error('أمر المالك:', e.message); }
 });
