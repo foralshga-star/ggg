@@ -27,7 +27,8 @@ const W_RES = [
 ];
 // الأسلحة: المواد المطلوبة للقطعة + سعر البيع (التصنيع بدون رسوم)
 const WEAPONS = {
-  pistol: { id: 'pistol', name: 'pistol', sell: 18000, need: { gunpowder: 150, iron: 150, lead: 100 } }, // تكلفتها 12,000 موارد
+  // الدفعة الواحدة تستهلك المواد (12,000 ريال) وتطلع 6 قطع، وكل قطعة تنباع 12,000 = 72,000 (6 أضعاف)
+  pistol: { id: 'pistol', name: 'pistol', yield: 6, sell: 12000, need: { gunpowder: 150, iron: 150, lead: 100 } },
 };
 
 // موارد المخدرات (أسماء عامة للّعبة)
@@ -38,11 +39,12 @@ const D_RES = [
 ];
 // أنواع المخدرات: التصنيع بالمواد الخام فقط (بدون رسوم) + سعر البيع للكيلو
 const DRUGS = [
-  { id: 'd1', name: 'حشيش',    danger: 'خطورة منخفضة',     sell: 14000, need: { raw: 2 } },                      // موارد 2,000
-  { id: 'd2', name: 'كبتاجون', danger: 'خطورة متوسطة',     sell: 24500, need: { raw: 2, chem: 1 } },             // 3,500
-  { id: 'd3', name: 'كوكايين', danger: 'خطورة عالية',      sell: 35000, need: { raw: 2, chem: 2 } },             // 5,000
-  { id: 'd4', name: 'هيروين',  danger: 'خطورة عالية جداً', sell: 50000, need: { raw: 2, chem: 2, pure: 1 } },    // 7,500
-  { id: 'd5', name: 'كريستال', danger: 'الأخطر',           sell: 60000, need: { raw: 2, chem: 2, pure: 2 } },    // 10,000
+  // need = مواد الدفعة الواحدة | yield = كم كيلو تطلع الدفعة | sell = سعر الكيلو
+  { id: 'd1', name: 'حشيش',    danger: 'خطورة منخفضة',     yield: 7, sell: 2000,  need: { raw: 2 } },                    // مواد 2,000 -> 14,000 (7x)
+  { id: 'd2', name: 'كبتاجون', danger: 'خطورة متوسطة',     yield: 7, sell: 3500,  need: { raw: 2, chem: 1 } },           // 3,500 -> 24,500 (7x)
+  { id: 'd3', name: 'كوكايين', danger: 'خطورة عالية',      yield: 7, sell: 5000,  need: { raw: 2, chem: 2 } },           // 5,000 -> 35,000 (7x)
+  { id: 'd4', name: 'هيروين',  danger: 'خطورة عالية جداً', yield: 5, sell: 10000, need: { raw: 2, chem: 2, pure: 1 } },  // 7,500 -> 50,000 (6.7x)
+  { id: 'd5', name: 'كريستال', danger: 'الأخطر',           yield: 5, sell: 12000, need: { raw: 2, chem: 2, pure: 2 } },  // 10,000 -> 60,000 (6x)
 ];
 
 /* ===================== أدوات ===================== */
@@ -190,12 +192,13 @@ function opCraftWeapon(g, u, qtyText) {
   const q = parseAmount(qtyText, 1000); if (q.error) return q;
   for (const [id, n] of Object.entries(w.need)) {
     const have = r.wRes[id] || 0;
-    if (have < n * q.value) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} ${w.name}: ${needText(Object.fromEntries(Object.entries(w.need).map(([a, b]) => [a, b * q.value])), W_RES)}\nعندك من ${resName(W_RES, id)}: **${fmt(have)}**.` };
+    if (have < n * q.value) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} دفعة: ${needText(Object.fromEntries(Object.entries(w.need).map(([a, b]) => [a, b * q.value])), W_RES)}\nعندك من ${resName(W_RES, id)}: **${fmt(have)}**.` };
   }
   for (const [id, n] of Object.entries(w.need)) r.wRes[id] -= n * q.value;
-  r.weapons[w.id] = (r.weapons[w.id] || 0) + q.value;
+  const made = q.value * w.yield;
+  r.weapons[w.id] = (r.weapons[w.id] || 0) + made;
   save(db);
-  return { w, qty: q.value, held: r.weapons[w.id] };
+  return { w, batches: q.value, made, held: r.weapons[w.id] };
 }
 
 function opCraftDrug(g, u, drugId, qtyText) {
@@ -206,12 +209,13 @@ function opCraftDrug(g, u, drugId, qtyText) {
   const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
   const need = Object.fromEntries(Object.entries(d.need).map(([a, b]) => [a, b * q.value]));
   for (const [id, n] of Object.entries(need)) {
-    if ((r.dRes[id] || 0) < n) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} كيلو ${d.name}: ${needText(need, D_RES)}\nعندك من ${resName(D_RES, id)}: **${fmt(r.dRes[id] || 0)}**.` };
+    if ((r.dRes[id] || 0) < n) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} دفعة ${d.name}: ${needText(need, D_RES)}\nعندك من ${resName(D_RES, id)}: **${fmt(r.dRes[id] || 0)}**.` };
   }
   for (const [id, n] of Object.entries(need)) r.dRes[id] -= n;
-  r.drugs[d.id] = (r.drugs[d.id] || 0) + q.value;
+  const made = q.value * d.yield;
+  r.drugs[d.id] = (r.drugs[d.id] || 0) + made;
   save(db);
-  return { d, qty: q.value, held: r.drugs[d.id] };
+  return { d, batches: q.value, made, held: r.drugs[d.id] };
 }
 
 function opSell(g, u, kind, itemId, qtyText) {
@@ -269,7 +273,7 @@ function drugInv(r) {
   return card(['# __Drugs Inventory__', '## __مخزون المخدرات__', LINE, ...(lines.length ? lines : ['لا يوجد عندك مخزون.']), LINE].join('\n'));
 }
 function drugsInfo() {
-  return DRUGS.map(d => `> **${d.name}** (${d.danger}) | المواد: ${needText(d.need, D_RES)} للكيلو | البيع: ${fmt(d.sell)} للكيلو`).join('\n');
+  return DRUGS.map(d => `> **${d.name}** (${d.danger}) | الدفعة: ${needText(d.need, D_RES)} = ${d.yield} كيلو | البيع: ${fmt(d.sell)} للكيلو`).join('\n');
 }
 
 /* ===================== التعامل مع الرسائل والتفاعلات ===================== */
@@ -319,8 +323,8 @@ async function handle(i, client) {
     if (v === 'my_w') {
       if (!r.weaponTable) return await fail(i, 'ما عندك طاولة أسلحة. اشترها أول من القائمة الرئيسية.'), true;
       await ok(i, card(['# __My Table__', '## __طاولة الأسلحة__', LINE,
-        `> **pistol**: ${needText(WEAPONS.pistol.need, W_RES)} للقطعة (بدون رسوم تصنيع)`,
-        `> سعر البيع: ${fmt(WEAPONS.pistol.sell)} ريال للقطعة`, LINE, '__اختر من القائمة__'].join('\n')), [weaponMenu()]);
+        `> **pistol**: الدفعة = ${needText(WEAPONS.pistol.need, W_RES)} وتطلع ${WEAPONS.pistol.yield} قطع`,
+        `> سعر بيع القطعة: ${fmt(WEAPONS.pistol.sell)} ريال`, LINE, '__اختر من القائمة__'].join('\n')), [weaponMenu()]);
       return true;
     }
     if (v === 'my_d') {
@@ -340,7 +344,7 @@ async function handle(i, client) {
     if (v === 'inv') return await ok(i, weaponInv(r)), true;
     if (v === 'buy') return await ok(i, card('# __Buy Resources__\n## __شراء موارد التصنيع__\n' + LINE + '\n' + W_RES.map(x => `> **${x.name}**: ${fmt(x.price)} ريال للوحدة`).join('\n')),
       [pickMenu('cr_wres', 'اختر المورد', W_RES, x => `${fmt(x.price)} ريال للوحدة`)]), true;
-    if (v === 'craft') return await i.showModal(qtyModal('cr_wcraftq', 'تصنيع pistol', 'عدد القطع', '1')), true;
+    if (v === 'craft') return await i.showModal(qtyModal('cr_wcraftq', 'تصنيع pistol', 'عدد الدفعات', '1')), true;
     if (v === 'sell') return await i.showModal(qtyModal('cr_wsellq', 'بيع pistol', 'عدد القطع', '1')), true;
     if (v === 'give') return await i.showModal(new ModalBuilder().setCustomId('cr_wgiveq').setTitle('إعطاء سلاح').addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('target').setLabel('آيدي اللاعب أو اسمه').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(60)),
@@ -358,8 +362,8 @@ async function handle(i, client) {
     if (v === 'inv') return await ok(i, drugInv(r)), true;
     if (v === 'buy') return await ok(i, card('# __Buy Materials__\n## __شراء المواد__\n' + LINE + '\n' + D_RES.map(x => `> **${x.name}**: ${fmt(x.price)} ريال للوحدة`).join('\n')),
       [pickMenu('cr_dres', 'اختر المادة', D_RES, x => `${fmt(x.price)} ريال للوحدة`)]), true;
-    if (v === 'craft') return await ok(i, card('# __Craft__\n## __تصنيع المواد__\n' + LINE + '\n' + DRUGS.map(d => `> **${d.name}** (${d.danger}) | ${needText(d.need, D_RES)} للكيلو | البيع ${fmt(d.sell)}`).join('\n')),
-      [pickMenu('cr_dcraft', 'اختر النوع', DRUGS, d => `${d.danger} | ${needText(d.need, D_RES)}`)]), true;
+    if (v === 'craft') return await ok(i, card('# __Craft__\n## __تصنيع المواد__\n' + LINE + '\n' + DRUGS.map(d => `> **${d.name}** (${d.danger}) | الدفعة: ${needText(d.need, D_RES)} = ${d.yield} كيلو | البيع ${fmt(d.sell)}`).join('\n')),
+      [pickMenu('cr_dcraft', 'اختر النوع', DRUGS, d => `${d.danger} | الدفعة تطلع ${d.yield} كيلو`)]), true;
     if (v === 'sell') {
       const owned = DRUGS.filter(d => r.drugs[d.id]);
       if (!owned.length) return await fail(i, 'ما عندك مخزون تبيعه.'), true;
@@ -372,7 +376,7 @@ async function handle(i, client) {
   /* ---- اختيارات تفتح مودال الكمية ---- */
   if (i.isStringSelectMenu() && id === 'cr_wres') return await i.showModal(qtyModal(`cr_wresq:${i.values[0]}`, `شراء ${resName(W_RES, i.values[0])}`, 'الكمية', '100')), true;
   if (i.isStringSelectMenu() && id === 'cr_dres') return await i.showModal(qtyModal(`cr_dresq:${i.values[0]}`, `شراء ${resName(D_RES, i.values[0])}`, 'الكمية', '10')), true;
-  if (i.isStringSelectMenu() && id === 'cr_dcraft') return await i.showModal(qtyModal(`cr_dcraftq:${i.values[0]}`, `تصنيع ${DRUGS.find(d => d.id === i.values[0])?.name}`, 'عدد الكيلوات', '1')), true;
+  if (i.isStringSelectMenu() && id === 'cr_dcraft') return await i.showModal(qtyModal(`cr_dcraftq:${i.values[0]}`, `تصنيع ${DRUGS.find(d => d.id === i.values[0])?.name}`, 'عدد الدفعات', '1')), true;
   if (i.isStringSelectMenu() && id === 'cr_dsell') return await i.showModal(qtyModal(`cr_dsellq:${i.values[0]}`, `بيع ${DRUGS.find(d => d.id === i.values[0])?.name}`, 'عدد الكيلوات', '1')), true;
 
   /* ---- نتائج المودالات ---- */
@@ -406,14 +410,14 @@ async function handle(i, client) {
       const res = opCraftWeapon(g, u, qty);
       if (res.error) return await fail(i, res.error), true;
       return await ok(i, card(['# __Crafted__', '## __تم التصنيع__', LINE,
-        `صنعت **${fmt(res.qty)} ${res.w.name}** من مواردك.`,
+        `صنعت **${fmt(res.batches)} دفعة** من مواردك وطلع لك **${fmt(res.made)} ${res.w.name}**.`,
         `مخزونك من ${res.w.name}: **${fmt(res.held)}**`, LINE].join('\n'))), true;
     }
     if (kind === 'cr_dcraftq') {
       const res = opCraftDrug(g, u, arg, qty);
       if (res.error) return await fail(i, res.error), true;
       return await ok(i, card(['# __Crafted__', '## __تم التصنيع__', LINE,
-        `صنعت **${fmt(res.qty)} كيلو ${res.d.name}** من مواردك.`,
+        `صنعت **${fmt(res.batches)} دفعة** من مواردك وطلع لك **${fmt(res.made)} كيلو ${res.d.name}**.`,
         `مخزونك من ${res.d.name}: **${fmt(res.held)} كيلو**`, LINE].join('\n'))), true;
     }
     if (kind === 'cr_wsellq' || kind === 'cr_dsellq') {
