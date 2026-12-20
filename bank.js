@@ -27,9 +27,9 @@ const TX_LABEL = {
   loan_in: 'إيداع قرض', admin_add: 'إضافة من الإدارة', admin_remove: 'خصم من الإدارة', zero: 'تصفير الحساب',
   gift: 'هدية من الدولة', distribute: 'توزيع مالي من الدولة', trade_buy: 'شراء أسهم', trade_sell: 'بيع أسهم',
   loan_pay: 'تسديد قرض', tax_pay: 'دفع ضرائب الدولة', state_fee: 'رسوم الدولة (مستثمر)', invest_out: 'استثمار', invest_in: 'عائد استثمار', company_income: 'إيراد شركتك (أسهم)', company_rise: 'قسمة ارتفاع سهم شركتك',
-  co_res: 'شراء موارد (شركة)', co_sale: 'بيع منتجات (شركة)',
+  co_res: 'شراء موارد (شركة)', co_sale: 'بيع منتجات (شركة)', crime_buy: 'مشتريات النشاط الإجرامي', crime_sell: 'مبيعات النشاط الإجرامي',
 };
-const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-', gift: '+', distribute: '+', trade_buy: '-', trade_sell: '+', loan_pay: '-', tax_pay: '-', state_fee: '-', invest_out: '-', invest_in: '+', company_income: '+', company_rise: '+', co_res: '-', co_sale: '+' };
+const SIGN = { transfer_out: '-', transfer_in: '+', deposit: '+', withdraw: '-', loan_in: '+', admin_add: '+', admin_remove: '-', zero: '-', gift: '+', distribute: '+', trade_buy: '-', trade_sell: '+', loan_pay: '-', tax_pay: '-', state_fee: '-', invest_out: '-', invest_in: '+', company_income: '+', company_rise: '+', co_res: '-', co_sale: '+', crime_buy: '-', crime_sell: '+' };
 const LOAN_LABEL = { pending: 'قيد المراجعة', accepted: 'مقبول', rejected: 'مرفوض', cancelled: 'ملغي' };
 const TAX_RATE = 0.25;                       // ضريبة الدولة: 25% من كل ربح
 const TAX_GRACE = 24 * 3600 * 1000;          // مهلة دفع الضريبة قبل إيقاف الخدمات

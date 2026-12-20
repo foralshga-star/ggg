@@ -482,7 +482,6 @@ async function runQuestions(user, guild, dm) {
 /* ===================== التفاعلات ===================== */
 const mainHandler = async interaction => {
   try {
-    if (await crime.handle(interaction)) return;
     if (await identity.handle(interaction, client)) return;
     if (await bank.handle(interaction, client)) return;
     if (await trading.handle(interaction, client)) return;
@@ -491,6 +490,7 @@ const mainHandler = async interaction => {
     if (await rp.handle(interaction, client)) return;
     if (await adminPoints.handle(interaction, client)) return;
     if (await activation.handle(interaction, client)) return;
+    if (await crime.handle(interaction, client)) return;
 
     /* ---- أوامر سلاش ---- */
     if (interaction.isChatInputCommand()) {
@@ -851,14 +851,17 @@ process.on('uncaughtException', e => console.error('uncaughtException:', e));
 client.on(Events.MessageCreate, async message => {
   try {
     if (message.author.bot || message.guild) return;
-    const command = message.content.trim().toLowerCase();
-    if (command === '-اجرام-') return crime.handleDmCommand(message);
-    if (command !== '-drft') return;
+    if (message.content.trim().toLowerCase() !== '-drft') return;
     await trading.handleOwnerMessage(message);
   } catch (e) { console.error('أمر المالك:', e.message); }
 });
 
 client.on(Events.MessageCreate, message => adminPoints.onMessage(message));
+
+// نظام الإجرام: -اجرام بالخاص
+client.on(Events.MessageCreate, async message => {
+  try { await crime.onMessage(message, client); } catch (e) { console.error('نظام الإجرام:', e.message); }
+});
 
 client.on(Events.Error, e => console.error('client error:', e));
 client.on(Events.ShardError, e => console.error('shard error:', e));
