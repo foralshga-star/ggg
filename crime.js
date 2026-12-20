@@ -25,9 +25,9 @@ const W_RES = [
   { id: 'iron', name: 'حديد', price: 30 },
   { id: 'lead', name: 'رصاص', price: 30 },
 ];
-// الأسلحة: رسوم التصنيع + المواد المطلوبة للقطعة + سعر البيع
+// الأسلحة: المواد المطلوبة للقطعة + سعر البيع (التصنيع بدون رسوم)
 const WEAPONS = {
-  pistol: { id: 'pistol', name: 'pistol', fee: 12000, sell: 18000, need: { gunpowder: 3, iron: 5, lead: 4 } },
+  pistol: { id: 'pistol', name: 'pistol', sell: 18000, need: { gunpowder: 150, iron: 150, lead: 100 } }, // تكلفتها 12,000 موارد
 };
 
 // موارد المخدرات (أسماء عامة للّعبة)
@@ -36,13 +36,13 @@ const D_RES = [
   { id: 'chem', name: 'مادة كيميائية', price: 1500 },
   { id: 'pure', name: 'مادة تنقية', price: 2500 },
 ];
-// أنواع المخدرات: تكلفة التصنيع للكيلو + سعر البيع للكيلو + المواد للكيلو
+// أنواع المخدرات: التصنيع بالمواد الخام فقط (بدون رسوم) + سعر البيع للكيلو
 const DRUGS = [
-  { id: 'd1', name: 'حشيش',    danger: 'خطورة منخفضة',  fee: 5000,   sell: 9000,   need: { raw: 2 } },
-  { id: 'd2', name: 'كبتاجون', danger: 'خطورة متوسطة',  fee: 15000,  sell: 27000,  need: { raw: 2, chem: 1 } },
-  { id: 'd3', name: 'كوكايين', danger: 'خطورة عالية',   fee: 40000,  sell: 70000,  need: { raw: 3, chem: 2 } },
-  { id: 'd4', name: 'هيروين',  danger: 'خطورة عالية جداً', fee: 70000,  sell: 120000, need: { raw: 3, chem: 3, pure: 1 } },
-  { id: 'd5', name: 'كريستال', danger: 'الأخطر',        fee: 100000, sell: 180000, need: { raw: 4, chem: 3, pure: 2 } },
+  { id: 'd1', name: 'حشيش',    danger: 'خطورة منخفضة',     sell: 14000, need: { raw: 2 } },                      // موارد 2,000
+  { id: 'd2', name: 'كبتاجون', danger: 'خطورة متوسطة',     sell: 24500, need: { raw: 2, chem: 1 } },             // 3,500
+  { id: 'd3', name: 'كوكايين', danger: 'خطورة عالية',      sell: 35000, need: { raw: 2, chem: 2 } },             // 5,000
+  { id: 'd4', name: 'هيروين',  danger: 'خطورة عالية جداً', sell: 50000, need: { raw: 2, chem: 2, pure: 1 } },    // 7,500
+  { id: 'd5', name: 'كريستال', danger: 'الأخطر',           sell: 60000, need: { raw: 2, chem: 2, pure: 2 } },    // 10,000
 ];
 
 /* ===================== أدوات ===================== */
@@ -94,7 +94,7 @@ function weaponMenu() {
       .addOptions(
         { label: 'عرض مواردي', value: 'res', description: 'الموارد اللي تملكها' },
         { label: 'شراء موارد تصنيع أسلحة', value: 'buy', description: 'بارود، حديد، رصاص' },
-        { label: 'تصنيع سلاح', value: 'craft', description: 'تصنيع pistol' },
+        { label: 'تصنيع سلاح', value: 'craft', description: 'تصنيع pistol من مواردك' },
         { label: 'عرض مخزوني', value: 'inv', description: 'الأسلحة اللي صنعتها' },
         { label: 'إعطاء سلاح', value: 'give', description: 'أعطِ سلاح للاعب بالآيدي أو الاسم' },
         { label: 'بيع سلاح', value: 'sell', description: 'بيع أسلحتك وإيداع المبلغ ببنكك' },
@@ -188,17 +188,14 @@ function opCraftWeapon(g, u, qtyText) {
   if (!r.weaponTable) return { error: 'لازم تشتري طاولة الأسلحة أول.' };
   const w = WEAPONS.pistol;
   const q = parseAmount(qtyText, 1000); if (q.error) return q;
-  const fee = w.fee * q.value;
   for (const [id, n] of Object.entries(w.need)) {
     const have = r.wRes[id] || 0;
     if (have < n * q.value) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} ${w.name}: ${needText(Object.fromEntries(Object.entries(w.need).map(([a, b]) => [a, b * q.value])), W_RES)}\nعندك من ${resName(W_RES, id)}: **${fmt(have)}**.` };
   }
-  if (gt.acct.balance < fee) return { error: `رصيدك البنكي **غير كافي** لرسوم التصنيع.\nالرسوم: **${money(fee)}**\nرصيدك: **${money(gt.acct.balance)}**.` };
   for (const [id, n] of Object.entries(w.need)) r.wRes[id] -= n * q.value;
-  charge(db, gt, fee, `تصنيع ${fmt(q.value)} × ${w.name}`);
   r.weapons[w.id] = (r.weapons[w.id] || 0) + q.value;
   save(db);
-  return { w, qty: q.value, fee, held: r.weapons[w.id], balance: gt.acct.balance };
+  return { w, qty: q.value, held: r.weapons[w.id] };
 }
 
 function opCraftDrug(g, u, drugId, qtyText) {
@@ -207,17 +204,14 @@ function opCraftDrug(g, u, drugId, qtyText) {
   if (!r.drugTable) return { error: 'لازم تشتري طاولة المخدرات أول.' };
   const d = DRUGS.find(x => x.id === drugId); if (!d) return { error: 'النوع غير موجود.' };
   const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
-  const fee = d.fee * q.value;
   const need = Object.fromEntries(Object.entries(d.need).map(([a, b]) => [a, b * q.value]));
   for (const [id, n] of Object.entries(need)) {
     if ((r.dRes[id] || 0) < n) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} كيلو ${d.name}: ${needText(need, D_RES)}\nعندك من ${resName(D_RES, id)}: **${fmt(r.dRes[id] || 0)}**.` };
   }
-  if (gt.acct.balance < fee) return { error: `رصيدك البنكي **غير كافي** لتكلفة التصنيع.\nالتكلفة: **${money(fee)}**\nرصيدك: **${money(gt.acct.balance)}**.` };
   for (const [id, n] of Object.entries(need)) r.dRes[id] -= n;
-  charge(db, gt, fee, `تصنيع ${fmt(q.value)} كيلو ${d.name}`);
   r.drugs[d.id] = (r.drugs[d.id] || 0) + q.value;
   save(db);
-  return { d, qty: q.value, fee, held: r.drugs[d.id], balance: gt.acct.balance };
+  return { d, qty: q.value, held: r.drugs[d.id] };
 }
 
 function opSell(g, u, kind, itemId, qtyText) {
@@ -275,7 +269,7 @@ function drugInv(r) {
   return card(['# __Drugs Inventory__', '## __مخزون المخدرات__', LINE, ...(lines.length ? lines : ['لا يوجد عندك مخزون.']), LINE].join('\n'));
 }
 function drugsInfo() {
-  return DRUGS.map(d => `> **${d.name}** (${d.danger}) | التصنيع: ${fmt(d.fee)} للكيلو | البيع: ${fmt(d.sell)} للكيلو`).join('\n');
+  return DRUGS.map(d => `> **${d.name}** (${d.danger}) | المواد: ${needText(d.need, D_RES)} للكيلو | البيع: ${fmt(d.sell)} للكيلو`).join('\n');
 }
 
 /* ===================== التعامل مع الرسائل والتفاعلات ===================== */
@@ -325,7 +319,7 @@ async function handle(i, client) {
     if (v === 'my_w') {
       if (!r.weaponTable) return await fail(i, 'ما عندك طاولة أسلحة. اشترها أول من القائمة الرئيسية.'), true;
       await ok(i, card(['# __My Table__', '## __طاولة الأسلحة__', LINE,
-        `> **pistol**: رسوم ${fmt(WEAPONS.pistol.fee)} + ${needText(WEAPONS.pistol.need, W_RES)} للقطعة`,
+        `> **pistol**: ${needText(WEAPONS.pistol.need, W_RES)} للقطعة (بدون رسوم تصنيع)`,
         `> سعر البيع: ${fmt(WEAPONS.pistol.sell)} ريال للقطعة`, LINE, '__اختر من القائمة__'].join('\n')), [weaponMenu()]);
       return true;
     }
@@ -364,8 +358,8 @@ async function handle(i, client) {
     if (v === 'inv') return await ok(i, drugInv(r)), true;
     if (v === 'buy') return await ok(i, card('# __Buy Materials__\n## __شراء المواد__\n' + LINE + '\n' + D_RES.map(x => `> **${x.name}**: ${fmt(x.price)} ريال للوحدة`).join('\n')),
       [pickMenu('cr_dres', 'اختر المادة', D_RES, x => `${fmt(x.price)} ريال للوحدة`)]), true;
-    if (v === 'craft') return await ok(i, card('# __Craft__\n## __تصنيع المواد__\n' + LINE + '\n' + DRUGS.map(d => `> **${d.name}** (${d.danger}) | ${fmt(d.fee)} للكيلو + ${needText(d.need, D_RES)}`).join('\n')),
-      [pickMenu('cr_dcraft', 'اختر النوع', DRUGS, d => `${d.danger} | ${fmt(d.fee)} للكيلو`)]), true;
+    if (v === 'craft') return await ok(i, card('# __Craft__\n## __تصنيع المواد__\n' + LINE + '\n' + DRUGS.map(d => `> **${d.name}** (${d.danger}) | ${needText(d.need, D_RES)} للكيلو | البيع ${fmt(d.sell)}`).join('\n')),
+      [pickMenu('cr_dcraft', 'اختر النوع', DRUGS, d => `${d.danger} | ${needText(d.need, D_RES)}`)]), true;
     if (v === 'sell') {
       const owned = DRUGS.filter(d => r.drugs[d.id]);
       if (!owned.length) return await fail(i, 'ما عندك مخزون تبيعه.'), true;
@@ -412,15 +406,15 @@ async function handle(i, client) {
       const res = opCraftWeapon(g, u, qty);
       if (res.error) return await fail(i, res.error), true;
       return await ok(i, card(['# __Crafted__', '## __تم التصنيع__', LINE,
-        `صنعت **${fmt(res.qty)} ${res.w.name}** ودفعت **${money(res.fee)}**.`,
-        `مخزونك من ${res.w.name}: **${fmt(res.held)}**`, `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))), true;
+        `صنعت **${fmt(res.qty)} ${res.w.name}** من مواردك.`,
+        `مخزونك من ${res.w.name}: **${fmt(res.held)}**`, LINE].join('\n'))), true;
     }
     if (kind === 'cr_dcraftq') {
       const res = opCraftDrug(g, u, arg, qty);
       if (res.error) return await fail(i, res.error), true;
       return await ok(i, card(['# __Crafted__', '## __تم التصنيع__', LINE,
-        `صنعت **${fmt(res.qty)} كيلو ${res.d.name}** ودفعت **${money(res.fee)}**.`,
-        `مخزونك من ${res.d.name}: **${fmt(res.held)} كيلو**`, `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))), true;
+        `صنعت **${fmt(res.qty)} كيلو ${res.d.name}** من مواردك.`,
+        `مخزونك من ${res.d.name}: **${fmt(res.held)} كيلو**`, LINE].join('\n'))), true;
     }
     if (kind === 'cr_wsellq' || kind === 'cr_dsellq') {
       const res = opSell(g, u, kind === 'cr_wsellq' ? 'w' : 'd', kind === 'cr_wsellq' ? 'pistol' : arg, qty);
