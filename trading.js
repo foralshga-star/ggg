@@ -697,12 +697,12 @@ async function handleOwnerPick(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
   if (i.values[0] === '__audit') {
     return i.showModal(new ModalBuilder().setCustomId('own_audit').setTitle('كشف حركة أموال شخصية').addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('search').setLabel('اسم الهوية أو رقم الهوية أو آيبان أو آيدي ديسكورد').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('search').setLabel('هوية أو آيبان أو آيدي ديسكورد').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80).setPlaceholder('اسم الهوية أو رقمها أو الآيبان أو آيدي ديسكورد')),
     ));
   }
   if (i.values[0] === '__fullreset') {
     return i.showModal(new ModalBuilder().setCustomId('own_fullreset').setTitle('تصفير شامل للاعب').addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('search').setLabel('اسم الهوية أو رقم الهوية أو آيبان أو آيدي ديسكورد').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('search').setLabel('هوية أو آيبان أو آيدي ديسكورد').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80).setPlaceholder('اسم الهوية أو رقمها أو الآيبان أو آيدي ديسكورد')),
     ));
   }
   if (i.values[0] === '__delstock') {
@@ -807,12 +807,13 @@ async function handleOwnerPick(i) {
     const db0 = load(); const t0 = tdb(db0);
     const cands = manualTaxCandidates(db0, t0);
     if (!cands.length) return i.update(ownerPanel(t0, 'ضريبة شركات: ما فيه شركات مستثمرين'));
+    const shownCands = cands.slice(0, 25); // حد ديسكورد: 25 خيار / 25 حقل
     return i.reply({
       embeds: [tcard(['# __Company Tax__', '## __ضريبة على شركات تختارها__', LINE, 'اختر الشركة (أو الشركات) من القائمة، وبعدها تكتب مبلغ الضريبة لكل شركة.', LINE].join('\n'),
-        cands.map(x => ({ name: `${x.reg.sym} | ${x.reg.ar}`, value: `الصاحب: **${x.name}**\nالسعر: **${fmt(x.price)}**\nالإيرادات: **${fmt(x.earnings)}**`, inline: true })))],
+        shownCands.map(x => ({ name: `${x.reg.sym} | ${x.reg.ar}`, value: `الصاحب: **${x.name}**\nالسعر: **${fmt(x.price)}**\nالإيرادات: **${fmt(x.earnings)}**`, inline: true })))],
       components: [new ActionRowBuilder().addComponents(
-        new StringSelectMenuBuilder().setCustomId('own_ctpick').setPlaceholder('اختر الشركات').setMinValues(1).setMaxValues(cands.length)
-          .addOptions(cands.map(x => ({ label: `${x.reg.sym} | ${x.reg.ar}`.slice(0, 100), value: x.reg.sym, description: `الصاحب: ${x.name}`.slice(0, 100) }))))],
+        new StringSelectMenuBuilder().setCustomId('own_ctpick').setPlaceholder('اختر الشركات').setMinValues(1).setMaxValues(shownCands.length)
+          .addOptions(shownCands.map(x => ({ label: `${x.reg.sym} | ${x.reg.ar}`.slice(0, 100), value: x.reg.sym, description: `الصاحب: ${x.name}`.slice(0, 100) }))))],
     });
   }
   if (i.values[0] === '__tax') {

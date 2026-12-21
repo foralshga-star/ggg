@@ -18,7 +18,7 @@ const BANNED_NAMES = ['دربحه', 'دربحة', 'خاروش', 'كافح']; // 
 const DM_TIMEOUT = 5 * 60 * 1000;
 
 /* ===================== التخزين ===================== */
-const { DATA_DIR, DATA_FILE, IMG_DIR, REVIEW_PING, load, save, banner, sessions: activeSessions } = require('./store');
+const { DATA_DIR, DATA_FILE, IMG_DIR, REVIEW_PING, PERSISTENT, settingsEvents, isFresh, load, save, banner, sessions: activeSessions } = require('./store');
 const identity = require('./identity');
 const bank = require('./bank');
 const activation = require('./activation');
@@ -277,6 +277,80 @@ async function autoBackup() {
       save(fresh);
     }
   } catch (e) { console.error('فشل النسخ الاحتياطي', e); }
+}
+
+
+/* ===================== حفظ الإعدادات واسترجاعها تلقائياً ===================== */
+// المشكلة: لو الاستضافة تمسح data.json مع كل تعديل/نشر، تضيع الرومات وتطلع "كلم الإدارة".
+// الحل: (1) نسخة احتياطية فورية لمالك البوت كل ما تتغير الرومات/الرتب،
+//       (2) نسخة قبل إيقاف البوت، (3) عند التشغيل لو البيانات فاضية يرجّعها من آخر نسخة بخاص المالك.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function sendDataBackup(user, reason) { // data.json فقط (سريع وصغير)
+  if (!fs.existsSync(DATA_FILE) || isFresh(load())) return false; // ما نرسل نسخة فاضية تغطي على النسخة السليمة
+  const dm = await user.createDM();
+  await dm.send({ content: `**نسخة احتياطية DRF SYSTEM** (${reason})`, files: [new AttachmentBuilder(DATA_FILE, { name: 'data.json' })] });
+  return true;
+}
+
+let settingsTimer = null, lastSettingsBackup = 0;
+settingsEvents.on('settings-changed', () => {
+  clearTimeout(settingsTimer);
+  const wait = Math.max(20 * 1000, lastSettingsBackup + 2 * 60 * 1000 - Date.now()); // تجميع التغييرات + حد أدنى دقيقتين
+  settingsTimer = setTimeout(async () => {
+    try {
+      if (!client.isReady()) return;
+      const owner = await getOwner();
+      if (owner && await sendDataBackup(owner, 'تغيير إعدادات الرومات')) lastSettingsBackup = Date.now();
+    } catch (e) { console.error('نسخة الإعدادات:', e.message); }
+  }, wait);
+});
+
+async function restoreIfFresh() {
+  try {
+    if (!isFresh(load())) return false;
+    console.warn(`[RESTORE] البيانات فاضية (الملف انمسح أو أول تشغيل)${PERSISTENT ? '' : ' — ما فيه Volume/DATA_DIR، البيانات تنمسح مع كل نشر'}. أدور على نسخة بخاص المالك...`);
+    const owner = await getOwner(); if (!owner) return false;
+    const dm = await owner.createDM();
+    const msgs = [...(await dm.messages.fetch({ limit: 100 })).values()]
+      .filter(m => m.author.id === client.user.id).sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    let restored = null;
+    for (const m of msgs) { // من الأحدث للأقدم: أول data.json سليم وغير فاضي
+      const att = m.attachments.find(a => a.name === 'data.json'); if (!att) continue;
+      try {
+        const r = await fetch(att.url); if (!r.ok) continue;
+        const text = await r.text(); const d = JSON.parse(text);
+        if (isFresh(d)) continue;
+        fs.writeFileSync(DATA_FILE, text); restored = m; break;
+      } catch { /* نجرب اللي قبلها */ }
+    }
+    if (!restored) { console.warn('[RESTORE] ما لقيت نسخة احتياطية صالحة بخاص المالك.'); return false; }
+    let imgs = 0;
+    for (const m of msgs) { // صور الشخصيات من النسخ الكاملة
+      for (const a of m.attachments.values()) {
+        if (!/^\d+_\d+\.png$/.test(a.name || '')) continue;
+        const dest = path.join(IMG_DIR, a.name);
+        if (fs.existsSync(dest)) continue;
+        try { const r = await fetch(a.url); if (r.ok) { fs.writeFileSync(dest, Buffer.from(await r.arrayBuffer())); imgs++; } } catch { /* تجاهل */ }
+      }
+    }
+    console.log(`[RESTORE] تم استرجاع البيانات من نسخة ${restored.createdAt.toISOString()} + ${imgs} صورة.`);
+    return true;
+  } catch (e) { console.error('[RESTORE] فشل الاسترجاع:', e?.message || e); return false; }
+}
+
+let shuttingDown = false;
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, async () => {
+    if (shuttingDown) return; shuttingDown = true;
+    try {
+      if (client.isReady()) {
+        const owner = await Promise.race([getOwner(), sleep(3000)]);
+        if (owner) await Promise.race([sendDataBackup(owner, 'قبل إيقاف/إعادة تشغيل البوت'), sleep(6000)]);
+      }
+    } catch { /* نكمل الإيقاف */ }
+    process.exit(0);
+  });
 }
 
 
@@ -870,6 +944,7 @@ client.on(Events.ShardError, e => console.error('shard error:', e));
 client.once(Events.ClientReady, async () => {
   console.log(`[DRF READY] ${client.user.tag} شغال | Guilds: ${client.guilds.cache.size} | Commands: ${commands.length}`);
   client.user.setActivity('DRF SYSTEM');
+  await restoreIfFresh(); // لو البيانات انمسحت يرجّعها من آخر نسخة بخاص المالك قبل ما تشتغل الأنظمة
   try { identity.migrateIdNumbers(); } catch (e) { console.error('فشل تحويل أرقام الهويات', e); }
   trading.start(client); // سوق الأسهم (تحديث كل 30 ثانية)
   bank.start(client); // فحص القروض المتأخرة والضرائب
