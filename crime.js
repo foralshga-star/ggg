@@ -545,7 +545,11 @@ async function ownerInventory(message) {
 // -رئيس العصابات (بالخاص): لوحة تحكم بكل المجرمين (اللي عندهم طاولة أسلحة أو مصنع مخدرات).
 // هوياتهم مخفية عن الرئيس وتظهر له كـ "مجهول N" (رقم ثابت لكل مجرم).
 // صلاحية الرئيس: مالك البوت دائماً، أو من عيّنه المالك بـ -رئيس-تعيين <آيدي>، أو من عنده رتبة GANG_BOSS_ROLE_ID.
-const BOSS_TRIGGERS = new Set(['-رئيس العصابات', '-رئيس-العصابات', '-رئيس_العصابات', '-رئيسالعصابات']);
+// تنظيف الأمر: يشيل رموز الاتجاه المخفية (تجي من كيبورد الجوال) ويوحّد الشرطات والمسافات والأرقام العربية
+const normCmd = t => String(t).replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+  .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660)).replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x06F0))
+  .trim().replace(/[\s_\u2010-\u2015\u2212-]+/g, '-');
+const BOSS_TRIGGERS = new Set(['-رئيس-العصابات', '-رئيسالعصابات']); // بعد normCmd: المسافة والشرطة السفلية تصير شرطة
 const hasTable = r => !!(r.weaponTable || r.drugTable);
 const tablesText = r => [r.weaponTable ? 'طاولة أسلحة' : '', r.drugTable ? 'مصنع مخدرات' : ''].filter(Boolean).join(' + ');
 
@@ -797,21 +801,22 @@ async function onMessage(message, client) {
     return true;
   }
   /* ---- رئيس العصابات ---- */
-  const bm = text.match(/^-رئيس-(تعيين|حذف)\s+(?:<@!?)?(\d{15,22})>?$/); // أوامر المالك لتعيين الرؤساء
-  if (bm || text === '-رؤساء-العصابات') {
+  const ntext = normCmd(text);
+  const bm = ntext.match(/^-?(?:رئيس-(تعيين|تعين|حذف|ازالة|ازاله|إزالة)|(تعيين|تعين|حذف|ازالة|ازاله|إزالة)-رئيس)-?(?:<@!?)?(\d{15,22})>?$/); // أوامر المالك لتعيين الرؤساء (يقبل كل الصيغ)
+  if (bm || ntext === '-رؤساء-العصابات' || ntext === 'رؤساء-العصابات') {
     if (!(await isOwner(message.author.id))) return false;
     const db = load(); const c = crimeDb(db); c.bosses ||= [];
     if (bm) {
-      const target = bm[2];
-      if (bm[1] === 'تعيين') { if (!c.bosses.includes(target)) c.bosses.push(target); } else c.bosses = c.bosses.filter(x => x !== target);
+      const target = bm[3]; const assign = /^تعي+ن$/.test(bm[1] || bm[2]);
+      if (assign) { if (!c.bosses.includes(target)) c.bosses.push(target); } else c.bosses = c.bosses.filter(x => x !== target);
       save(db);
-      await message.channel.send({ embeds: [note(bm[1] === 'تعيين' ? `تم تعيين <@${target}> رئيس عصابات.` : `تم سحب صلاحية رئيس العصابات من <@${target}>.`)] });
+      await message.channel.send({ embeds: [note(assign ? `تم تعيين <@${target}> رئيس عصابات.` : `تم سحب صلاحية رئيس العصابات من <@${target}>.`)] });
     } else {
       await message.channel.send({ embeds: [note(c.bosses.length ? `**رؤساء العصابات:**\n${c.bosses.map(x => `<@${x}> | \`${x}\``).join('\n')}` : 'ما فيه رؤساء معيّنين (المالك دائماً عنده الصلاحية).')] });
     }
     return true;
   }
-  if (BOSS_TRIGGERS.has(text)) {
+  if (BOSS_TRIGGERS.has(ntext)) {
     const bg = await bossGuildFor(client, message.author.id);
     if (!bg) { await message.channel.send({ embeds: [errEmbed('هذا الأمر لرئيس العصابات فقط.')] }); return true; }
     const db = load(); const list = criminals(db, bg, message.author.id); if (list.dirty) save(db);
