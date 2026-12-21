@@ -12,8 +12,7 @@ const COLOR = 0x808080;
 const BRAND = 'DRF SYSTEM | Crime';
 const FOOTER = { text: 'DRF SYSTEM | Drift Time Crime' };
 const LINE = '━━━━━━━━━━━━━━━━━━━━━━━━';
-const MAX_QTY = 1e11; // مئة مليار للعملية الواحدة: عملياً بدون حد (وآمن ضمن دقة أرقام JavaScript)
-const parseQty = (t) => parseAmount(t, MAX_QTY, `الحد الأقصى للكمية بالعملية الواحدة هو **${fmt(MAX_QTY)}**.`);
+const MAX_QTY = 10000;
 const EPH = 64; // رسائل مخفية (تظهر للاعب فقط مع زر Dismiss)
 const CITY_CHANNEL = process.env.CITY_CHANNEL_ID || '1566463840722485369';
 const CITY_ROLE = process.env.CITY_ROLE_ID || '1349592707462467706';
@@ -80,86 +79,34 @@ function guildFor(client, userId) {
   return cands[0];
 }
 
-/* ===================== تقارير مالك البوت (خاص) ===================== */
-// كل عملية بنظام الإجرام توصل مالك البوت بالخاص: مين سواها، المواد والكميات، ومخزون اللاعب الحالي.
-// أمر المالك بالخاص: -جرد  => جرد كامل لكل اللاعبين.
+/* ===================== لوق الإجرام لمالك البوت (خاص) ===================== */
+let clientRef = null;
 let ownerIdsCache = null;
-async function ownerIds(client) {
+async function ownerIdList() {
   if (ownerIdsCache?.size) return ownerIdsCache;
   const ids = new Set(String(process.env.OWNER_ID || '').split(',').map(x => x.trim()).filter(Boolean));
   try {
-    const app = await client.application.fetch();
+    const app = await clientRef.application.fetch();
     const o = app.owner;
     if (o) ids.add(o.ownerId || o.id); // لو البوت لفريق نأخذ مالك الفريق
   } catch { /* نكتفي بـ OWNER_ID */ }
   ownerIdsCache = ids;
   return ids;
 }
-const isOwner = async (client, id) => (await ownerIds(client)).has(id);
-
-function bagText(bagObj, defs, unit = '') {
-  return defs.filter(x => bagObj?.[x.id]).map(x => `${x.name}: ${fmt(bagObj[x.id])}${unit}`).join(' | ') || 'لا شي';
-}
-function holdingsLines(db, g, u) {
-  const key = `${g}:${u}`;
-  const r = db.crime?.users?.[key] || {};
-  const acct = db.bank?.accounts?.[key];
-  const weapons = Object.entries(r.weapons || {}).map(([id, n]) => `${WEAPONS[id]?.name || id}: ${fmt(n)}`).join(' | ') || 'لا شي';
-  const listed = Object.values(db.crime?.market || {}).filter(l => l.status === 'open' && l.g === g && l.seller === u)
-    .map(l => `${bmItem(l.kind, l.itemId)?.name || l.itemId} × ${fmt(l.qty)} ${bmUnit(l.kind)} بسعر ${money(l.price)}`);
-  return [
-    `**موارد الأسلحة:** ${bagText(r.wRes, W_RES)}`,
-    `**الأسلحة:** ${weapons}`,
-    `**موارد المخدرات:** ${bagText(r.dRes, D_RES)}`,
-    `**المخدرات:** ${bagText(r.drugs, DRUGS, ' كيلو')}`,
-    `**الطاولات:** أسلحة ${r.weaponTable ? '✅' : '❌'} | مخدرات ${r.drugTable ? '✅' : '❌'} | إخفاء ${r.stealth ? '✅' : '❌'}`,
-    listed.length ? `**معروض بالسوق السوداء:** ${listed.join(' ؛ ')}` : '',
-    `**البنك:** ${acct ? money(acct.balance) : '-'} | **الكاش:** ${acct ? money(Number(acct.cash) || 0) : '-'}`,
-  ].filter(Boolean);
-}
-
-async function ownerNotify(client, g, u, title, lines) {
-  try {
-    const ids = await ownerIds(client);
-    if (!ids.size) return;
-    const db = load();
-    const idr = db.ids?.[`${g}:${u}`];
-    const e = card([
-      '# __Crime Log__', `## __${title}__`, LINE,
-      `**اللاعب:** ${idr?.name || '-'} | <@${u}> | \`${u}\``,
-      ...lines, LINE, '**مخزونه الحالي:**', ...holdingsLines(db, g, u),
-    ].join('\n'));
-    for (const id of ids) client.users.fetch(id).then(us => us.send({ embeds: [e] })).catch(() => {});
-  } catch (err) { console.error('تقرير المالك:', err.message); }
-}
-
-async function ownerInventory(client, message) {
-  const db = load();
-  const users = Object.entries(db.crime?.users || {}).filter(([, r]) => r.weaponTable || r.drugTable
-    || Object.keys(r.wRes || {}).length || Object.keys(r.weapons || {}).length || Object.keys(r.dRes || {}).length || Object.keys(r.drugs || {}).length);
-  if (!users.length) return await message.channel.send({ embeds: [card('# __Crime Inventory__\n## __جرد الإجرام__\n' + LINE + '\nما فيه لاعب عنده طاولة أو مخزون حالياً.\n' + LINE)] });
-  const totW = {}, totD = {};
-  const blocks = users.map(([key, r]) => {
-    const [g, u] = key.split(':');
-    for (const [id, n] of Object.entries(r.weapons || {})) totW[id] = (totW[id] || 0) + n;
-    for (const [id, n] of Object.entries(r.drugs || {})) totD[id] = (totD[id] || 0) + n;
-    return [`**${db.ids?.[key]?.name || '-'}** | <@${u}> | \`${u}\``, ...holdingsLines(db, g, u)].join('\n');
-  });
-  const summary = [
-    '# __Crime Inventory__', '## __جرد الإجرام__', LINE,
-    `**عدد اللاعبين:** ${fmt(users.length)}`,
-    `**إجمالي الأسلحة:** ${Object.entries(totW).map(([id, n]) => `${WEAPONS[id]?.name || id}: ${fmt(n)}`).join(' | ') || 'لا شي'}`,
-    `**إجمالي المخدرات:** ${bagText(totD, DRUGS, ' كيلو')}`,
-    LINE,
-  ].join('\n');
-  await message.channel.send({ embeds: [card(summary)] });
-  let chunk = [], len = 0;
-  const flush = async () => { if (chunk.length) await message.channel.send({ embeds: [card(chunk.join(`\n${LINE}\n`))] }); chunk = []; len = 0; };
-  for (const b of blocks) {
-    if (len + b.length > 3500) await flush();
-    chunk.push(b); len += b.length + LINE.length;
-  }
-  await flush();
+const whoText = (g, u) => `${load().ids?.[`${g}:${u}`]?.name || 'بدون اسم'} (<@${u}>)`;
+// يرسل لمالك البوت بالخاص فقط، وما يعطل العملية لو فشل
+function olog(g, u, title, lines) {
+  if (!clientRef) return;
+  (async () => {
+    try {
+      const ids = await ownerIdList();
+      const embed = card(['# __Crime Log__', `## __${title}__`, LINE, `**اللاعب:** ${whoText(g, u)}`, ...lines, LINE].join('\n'));
+      for (const id of ids) {
+        const us = await clientRef.users.fetch(id);
+        await us.send({ embeds: [embed] }).catch(() => {});
+      }
+    } catch (e) { console.warn('لوق الإجرام:', e.message); }
+  })();
 }
 
 /* ===================== الواجهات ===================== */
@@ -211,7 +158,7 @@ function pickMenu(id, placeholder, list, extra) {
 function qtyModal(customId, title, label, ph = '1') {
   return new ModalBuilder().setCustomId(customId).setTitle(title).addComponents(
     new ActionRowBuilder().addComponents(
-      new TextInputBuilder().setCustomId('qty').setLabel(label).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15).setPlaceholder(ph),
+      new TextInputBuilder().setCustomId('qty').setLabel(label).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8).setPlaceholder(ph),
     ),
   );
 }
@@ -252,31 +199,25 @@ function opBuyTable(g, u, kind) {
   if (gt.acct.balance < price) return { error: `رصيدك البنكي **غير كافي**.\nالسعر: **${money(price)}**\nرصيدك: **${money(gt.acct.balance)}**.` };
   charge(db, gt, price, kind === 'w' ? 'شراء طاولة تصنيع أسلحة' : 'شراء طاولة تصنيع مخدرات');
   r[key] = true; save(db);
+  olog(g, u, 'شراء طاولة', [`**الطاولة:** ${kind === 'w' ? 'تصنيع الأسلحة' : 'تصنيع المخدرات'}`, `**السعر:** ${money(price)}`]);
   return { price, balance: gt.acct.balance };
 }
 
-function opBuyRes(g, u, kind, resId, qtyText, method = 'visa') { // method: visa (بنك) | cash (كاش) | quote (عرض السعر فقط)
+function opBuyRes(g, u, kind, resId, qtyText) {
   const db = load(); const gt = gate(db, g, u); if (gt.error) return gt;
   const r = userRec(db, g, u);
   if (!(kind === 'w' ? r.weaponTable : r.drugTable)) return { error: 'لازم تشتري الطاولة أول.' };
   const list = kind === 'w' ? W_RES : D_RES;
   const res = list.find(x => x.id === resId); if (!res) return { error: 'المورد غير موجود.' };
-  const q = parseQty(qtyText); if (q.error) return q;
+  const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
   const total = res.price * q.value;
-  if (method === 'quote') return { res, qty: q.value, total, cash: Number(gt.acct.cash) || 0, balance: gt.acct.balance };
-  const cashPay = method === 'cash';
-  if (cashPay) {
-    const cash = Number(gt.acct.cash) || 0;
-    if (cash < total) return { error: `كاشك **غير كافي**.\nالإجمالي: **${money(total)}** (${fmt(q.value)} × ${fmt(res.price)})\nكاشك: **${money(cash)}**.` };
-    gt.acct.cash = cash - total; // دفع كاش: ما ينسجل بكشف الحساب
-  } else {
-    if (gt.acct.balance < total) return { error: `رصيدك البنكي **غير كافي**.\nالإجمالي: **${money(total)}** (${fmt(q.value)} × ${fmt(res.price)})\nرصيدك: **${money(gt.acct.balance)}**.` };
-    charge(db, gt, total, `شراء ${fmt(q.value)} × ${res.name}`);
-  }
+  if (gt.acct.balance < total) return { error: `رصيدك البنكي **غير كافي**.\nالإجمالي: **${money(total)}** (${fmt(q.value)} × ${fmt(res.price)})\nرصيدك: **${money(gt.acct.balance)}**.` };
+  charge(db, gt, total, `شراء ${fmt(q.value)} × ${res.name}`);
   const bag = kind === 'w' ? r.wRes : r.dRes;
   bag[resId] = (bag[resId] || 0) + q.value;
   save(db);
-  return { res, qty: q.value, total, cashPay, held: bag[resId], balance: gt.acct.balance, cash: Number(gt.acct.cash) || 0 };
+  olog(g, u, 'شراء موارد', [`**الطاولة:** ${kind === 'w' ? 'الأسلحة' : 'المخدرات'}`, `**المورد:** ${res.name}`, `**الكمية:** ${fmt(q.value)}`, `**الإجمالي:** ${money(total)}`]);
+  return { res, qty: q.value, total, held: bag[resId], balance: gt.acct.balance };
 }
 
 function opCraftWeapon(g, u, qtyText) {
@@ -284,7 +225,7 @@ function opCraftWeapon(g, u, qtyText) {
   const r = userRec(db, g, u);
   if (!r.weaponTable) return { error: 'لازم تشتري طاولة الأسلحة أول.' };
   const w = WEAPONS.pistol;
-  const q = parseQty(qtyText); if (q.error) return q;
+  const q = parseAmount(qtyText, 1000); if (q.error) return q;
   for (const [id, n] of Object.entries(w.need)) {
     const have = r.wRes[id] || 0;
     if (have < n * q.value) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} دفعة: ${needText(Object.fromEntries(Object.entries(w.need).map(([a, b]) => [a, b * q.value])), W_RES)}\nعندك من ${resName(W_RES, id)}: **${fmt(have)}**.` };
@@ -293,6 +234,7 @@ function opCraftWeapon(g, u, qtyText) {
   const made = q.value * w.yield;
   r.weapons[w.id] = (r.weapons[w.id] || 0) + made;
   save(db);
+  olog(g, u, 'تصنيع سلاح', [`**السلاح:** ${w.name}`, `**الدفعات:** ${fmt(q.value)}`, `**الناتج:** ${fmt(made)} قطعة`, `**المواد المستهلكة:** ${needText(Object.fromEntries(Object.entries(w.need).map(([a, b]) => [a, b * q.value])), W_RES)}`]);
   return { w, batches: q.value, made, held: r.weapons[w.id] };
 }
 
@@ -301,7 +243,7 @@ function opCraftDrug(g, u, drugId, qtyText) {
   const r = userRec(db, g, u);
   if (!r.drugTable) return { error: 'لازم تشتري طاولة المخدرات أول.' };
   const d = DRUGS.find(x => x.id === drugId); if (!d) return { error: 'النوع غير موجود.' };
-  const q = parseQty(qtyText); if (q.error) return q;
+  const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
   const need = Object.fromEntries(Object.entries(d.need).map(([a, b]) => [a, b * q.value]));
   for (const [id, n] of Object.entries(need)) {
     if ((r.dRes[id] || 0) < n) return { error: `مواردك **ما تكفي**.\nالمطلوب لـ ${fmt(q.value)} دفعة ${d.name}: ${needText(need, D_RES)}\nعندك من ${resName(D_RES, id)}: **${fmt(r.dRes[id] || 0)}**.` };
@@ -310,6 +252,7 @@ function opCraftDrug(g, u, drugId, qtyText) {
   const made = q.value * d.yield;
   r.drugs[d.id] = (r.drugs[d.id] || 0) + made;
   save(db);
+  olog(g, u, 'تصنيع مخدرات', [`**النوع:** ${d.name} (${d.danger})`, `**الدفعات:** ${fmt(q.value)}`, `**الناتج:** ${fmt(made)} كيلو`, `**المواد المستهلكة:** ${needText(need, D_RES)}`]);
   return { d, batches: q.value, made, held: r.drugs[d.id] };
 }
 
@@ -319,7 +262,7 @@ function opSell(g, u, kind, itemId, qtyText) {
   const item = kind === 'w' ? WEAPONS[itemId] : DRUGS.find(x => x.id === itemId);
   if (!item) return { error: 'الصنف غير موجود.' };
   const bag = kind === 'w' ? r.weapons : r.drugs;
-  const q = parseQty(qtyText); if (q.error) return q;
+  const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
   if ((bag[itemId] || 0) < q.value) return { error: `ما عندك الكمية.\nعندك: **${fmt(bag[itemId] || 0)}**.` };
   const total = item.sell * q.value;
   if (kind === 'd') { // فلوس المخدرات كاش: ما تنسجل في كشف الحساب ولا اللوق
@@ -328,6 +271,7 @@ function opSell(g, u, kind, itemId, qtyText) {
   } else if (!pay(gt, total, `بيع ${fmt(q.value)} ${item.name}`)) return { error: 'ما نقدر نودع هذا المبلغ ببنكك.' };
   bag[itemId] -= q.value; if (!bag[itemId]) delete bag[itemId];
   save(db);
+  olog(g, u, kind === 'd' ? 'بيع مخدرات' : 'بيع سلاح', [`**الصنف:** ${item.name}`, `**الكمية:** ${fmt(q.value)} ${kind === 'd' ? 'كيلو' : 'قطعة'}`, `**المبلغ:** ${money(total)} (${kind === 'd' ? 'كاش' : 'بنك'})`]);
   return { item, qty: q.value, total, cash: kind === 'd', balance: gt.acct.balance };
 }
 
@@ -348,13 +292,14 @@ async function opGiveWeapon(client, g, u, targetText, qtyText) {
   if (member.id === u) return { error: 'ما تقدر تعطي نفسك.' };
   const db = load();
   const r = userRec(db, g, u);
-  const q = parseQty(qtyText); if (q.error) return q;
+  const q = parseAmount(qtyText, 1000); if (q.error) return q;
   const have = r.weapons.pistol || 0;
   if (have < q.value) return { error: `مخزونك ما يكفي.\nعندك: **${fmt(have)}** ${WEAPONS.pistol.name}.` };
   const t = userRec(db, g, member.id);
   r.weapons.pistol -= q.value; if (!r.weapons.pistol) delete r.weapons.pistol;
   t.weapons.pistol = (t.weapons.pistol || 0) + q.value;
   save(db);
+  olog(g, u, 'إعطاء سلاح', [`**المستلم:** ${whoText(g, member.id)}`, `**الكمية:** ${fmt(q.value)} ${WEAPONS.pistol.name}`]);
   return { member, qty: q.value };
 }
 
@@ -391,6 +336,7 @@ function bmEmbed(l, status) {
     { name: 'الكمية', value: `${fmt(l.qty)} ${bmUnit(l.kind)}`, inline: true },
     { name: 'السعر', value: money(l.price), inline: true },
     { name: 'البائع', value: 'مجهول', inline: true },
+    ...(l.desc ? [{ name: 'الوصف', value: l.desc.slice(0, 1000) }] : []),
   ]);
   return e;
 }
@@ -400,23 +346,29 @@ const bmButtons = (id, disabled = false) => new ActionRowBuilder().addComponents
 );
 function bag(r, kind) { return kind === 'w' ? r.weapons : r.drugs; }
 
-async function bmList(i, client, g, u, kind, itemId, qtyText, priceText) {
+async function bmList(i, client, g, u, kind, itemId, qtyText, priceText, descText = '') {
   const db = load(); const c = crimeDb(db);
   const chId = c.settings?.[g]?.bmChannel;
   if (!chId) return { error: 'روم السوق السوداء ما انحدد بعد. اطلب من الإدارة تستخدم أمر **/تحديد-روم-سوق-سوداء**.' };
   const it = bmItem(kind, itemId); if (!it) return { error: 'الصنف غير موجود.' };
   if (!db.bank?.accounts?.[`${g}:${u}`]) return { error: 'لازم يكون عندك حساب بنكي عشان تستلم فلوس العرض.' };
   const r = userRec(db, g, u);
-  const q = parseQty(qtyText); if (q.error) return q;
+  const q = parseAmount(qtyText, MAX_QTY); if (q.error) return q;
   const p = parseAmount(priceText, bank.api.MAX_BALANCE); if (p.error) return p;
   if ((bag(r, kind)[itemId] || 0) < q.value) return { error: `ما عندك الكمية.\nعندك: **${fmt(bag(r, kind)[itemId] || 0)}**.` };
   c.market ||= {};
   const id = genRef();
-  const l = { id, g, seller: u, kind, itemId, qty: q.value, price: p.value, status: 'open', createdAt: Date.now() };
+  const desc = String(descText || '').trim().slice(0, 300);
+  const l = { id, g, seller: u, kind, itemId, qty: q.value, price: p.value, desc, status: 'open', createdAt: Date.now() };
   let msg;
   try {
     const ch = await client.channels.fetch(chId);
-    msg = await ch.send({ embeds: [bmEmbed(l)], components: [bmButtons(id)] });
+    const payload = { embeds: [bmEmbed(l)], components: [bmButtons(id)] };
+    if (kind === 'd') { // عرض مخدرات: منشن رتبة المدينة
+      payload.content = `<@&${CITY_ROLE}>`;
+      payload.allowedMentions = { roles: [CITY_ROLE] };
+    }
+    msg = await ch.send(payload);
   } catch (e) {
     console.error('السوق السوداء:', e.message);
     return { error: 'تعذر النشر. تأكد إن البوت يشوف روم السوق السوداء ويقدر يرسل فيه.' };
@@ -424,6 +376,7 @@ async function bmList(i, client, g, u, kind, itemId, qtyText, priceText) {
   bag(r, kind)[itemId] -= q.value; if (!bag(r, kind)[itemId]) delete bag(r, kind)[itemId]; // البضاعة محجوزة لين البيع أو السحب
   l.channelId = msg.channelId; l.messageId = msg.id;
   c.market[id] = l; save(db);
+  olog(g, u, 'نشر عرض بالسوق السوداء', [`**الصنف:** ${it.name} (${kind === 'w' ? 'سلاح' : 'مخدرات'})`, `**الكمية:** ${fmt(q.value)} ${bmUnit(kind)}`, `**السعر:** ${money(p.value)}`, ...(desc ? [`**الوصف:** ${desc}`] : []), `**رقم العرض:** ${id}`]);
   return { l };
 }
 
@@ -447,7 +400,7 @@ async function handleBm(i, client) {
     const r = userRec(db, l.g, u);
     bag(r, l.kind)[l.itemId] = (bag(r, l.kind)[l.itemId] || 0) + l.qty;
     l.status = 'cancelled'; save(db);
-    ownerNotify(client, l.g, u, 'سحب عرض من السوق السوداء', [`**الصنف:** ${bmItem(l.kind, l.itemId)?.name}`, `**الكمية:** ${fmt(l.qty)} ${bmUnit(l.kind)}`]);
+    olog(l.g, u, 'سحب عرض من السوق السوداء', [`**الصنف:** ${bmItem(l.kind, l.itemId)?.name}`, `**الكمية:** ${fmt(l.qty)} ${bmUnit(l.kind)}`, `**رقم العرض:** ${id}`]);
     await i.update({ embeds: [bmEmbed(l, 'cancelled')], components: [bmButtons(id, true)] });
     return true;
   }
@@ -464,9 +417,7 @@ async function handleBm(i, client) {
   const br = userRec(db, l.g, u);
   bag(br, l.kind)[l.itemId] = (bag(br, l.kind)[l.itemId] || 0) + l.qty;
   l.status = 'sold'; l.buyer = u; l.soldAt = Date.now(); save(db);
-  const bmLines = [`**الصنف:** ${bmItem(l.kind, l.itemId)?.name}`, `**الكمية:** ${fmt(l.qty)} ${bmUnit(l.kind)}`, `**السعر:** ${money(l.price)}`];
-  ownerNotify(client, l.g, u, 'شراء من السوق السوداء', [...bmLines, `**البائع:** <@${l.seller}> | \`${l.seller}\``, stealth ? '**ميزة الإخفاء:** مفعّلة (ما ينسجل بسجله)' : '']);
-  ownerNotify(client, l.g, l.seller, 'بيع بالسوق السوداء', [...bmLines, `**المشتري:** <@${u}> | \`${u}\``]);
+  olog(l.g, u, 'شراء من السوق السوداء', [`**المشتري:** ${whoText(l.g, u)}`, `**البائع:** ${whoText(l.g, l.seller)}`, `**الصنف:** ${bmItem(l.kind, l.itemId)?.name} (${l.kind === 'w' ? 'سلاح' : 'مخدرات'})`, `**الكمية:** ${fmt(l.qty)} ${bmUnit(l.kind)}`, `**السعر:** ${money(l.price)}`, `**ميزة الإخفاء:** ${stealth ? 'مفعّلة (ما ظهر بسجله)' : 'غير مفعّلة'}`, `**رقم العرض:** ${id}`]);
   await i.update({ embeds: [bmEmbed(l, 'sold')], components: [bmButtons(id, true)] });
   const it = bmItem(l.kind, l.itemId);
   await i.followUp({ embeds: [card(['# __Purchase Complete__', '## __تمت عملية الشراء__', LINE, `اشتريت **${fmt(l.qty)} ${bmUnit(l.kind)} ${it?.name}** بمبلغ **${money(l.price)}**.`, 'انضافت لمخزونك.', LINE].join('\n'))], flags: EPH });
@@ -519,7 +470,7 @@ async function handleBmMenu(i) {
     if (gt.acct.balance < STEALTH_PRICE) return await fail(i, `رصيدك البنكي **غير كافي**.\nالسعر: **${money(STEALTH_PRICE)}**\nرصيدك: **${money(gt.acct.balance)}**.`), true;
     charge(db, gt, STEALTH_PRICE, 'مشتريات النشاط الإجرامي');
     r.stealth = true; save(db);
-    ownerNotify(i.client, g, u, 'شراء ميزة الإخفاء', [`**السعر:** ${money(STEALTH_PRICE)}`]);
+    olog(g, u, 'شراء ميزة الإخفاء', [`**السعر:** ${money(STEALTH_PRICE)}`]);
     return await ok(i, card(['# __Stealth Activated__', '## __تم تفعيل ميزة الإخفاء__', LINE, 'من الحين أي شراء من السوق السوداء **ما يظهر في سجلك** ولا أحد يراقبه.', `رصيدك البنكي: **${money(gt.acct.balance)}**`, LINE].join('\n'))), true;
   }
   const r = userRec(db, g, u);
@@ -527,16 +478,11 @@ async function handleBmMenu(i) {
 }
 
 const TRIGGERS = new Set(['-اجرام', '-إجرام', '-الاجرام', '-الإجرام']);
-const OWNER_TRIGGERS = new Set(['-جرد', '-جرد-اجرام', '-جرد-الاجرام']);
 
 async function onMessage(message, client) {
+  clientRef = client || message.client;
   if (message.author.bot || message.guild) return false;
   const text = message.content.trim().replace(/[\u064B-\u065F\u0640]/g, '');
-  if (OWNER_TRIGGERS.has(text)) { // جرد المالك: غير المالك يتجاهل تماماً
-    if (!(await isOwner(client, message.author.id))) return false;
-    await ownerInventory(client, message);
-    return true;
-  }
   if (!TRIGGERS.has(text)) return false;
   const g = guildFor(client, message.author.id);
   if (!g) {
@@ -552,6 +498,7 @@ const ok = (i, embed, comps = []) => i.reply({ embeds: [embed], components: comp
 const fail = (i, text) => i.reply({ embeds: [errEmbed(text)], flags: EPH });
 
 async function handle(i, client) {
+  clientRef = client || i.client;
   if (i.isChatInputCommand()) {
     if (!['تحديد-روم-سوق-سوداء', 'سوق-سوداء'].includes(i.commandName)) return false;
     if (!i.guild) { await i.reply({ content: 'الأمر داخل السيرفر فقط.', flags: EPH }); return true; }
@@ -582,18 +529,6 @@ async function handle(i, client) {
   if (!g) { await fail(i, 'لازم تكون عندك **هوية مقبولة** و**حساب بنكي** بالسيرفر.'); return true; }
   if (i.isStringSelectMenu() && id === 'cr_bmmenu') return await handleBmMenu(i);
 
-  /* ---- تأكيد الدفع (كاش / فيزا) لشراء الموارد ---- */
-  if (i.isButton() && id.startsWith('cr_pay:')) {
-    const [, k, rid, q, method] = id.split(':');
-    const res = opBuyRes(g, u, k, rid, q, method === 'cash' ? 'cash' : 'visa');
-    if (res.error) return await i.update({ embeds: [errEmbed(res.error)], components: [] }), true;
-    ownerNotify(client, g, u, 'شراء موارد تصنيع', [`**النوع:** ${k === 'w' ? 'موارد أسلحة' : 'موارد مخدرات'}`, `**المورد:** ${res.res.name}`, `**الكمية:** ${fmt(res.qty)}`, `**المبلغ:** ${money(res.total)}`, `**الدفع:** ${res.cashPay ? 'كاش' : 'فيزا (بنك)'}`]);
-    return await i.update({ embeds: [card(['# __Purchase Complete__', '## __تم الشراء__', LINE,
-      `اشتريت **${fmt(res.qty)} ${res.res.name}** بمبلغ **${money(res.total)}** (${res.cashPay ? 'كاش' : 'فيزا'}).`,
-      `عندك الحين: **${fmt(res.held)}**`,
-      res.cashPay ? `كاشك: **${money(res.cash)}**` : `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))], components: [] }), true;
-  }
-
   /* ---- القائمة الرئيسية ---- */
   if (i.isStringSelectMenu() && id === 'cr_main') {
     const v = i.values[0];
@@ -604,7 +539,6 @@ async function handle(i, client) {
     if (v === 'buy_w' || v === 'buy_d') {
       const res = opBuyTable(g, u, v === 'buy_w' ? 'w' : 'd');
       if (res.error) return await fail(i, res.error), true;
-      ownerNotify(client, g, u, 'شراء طاولة تصنيع', [`**الطاولة:** ${v === 'buy_w' ? 'أسلحة' : 'مخدرات'}`, `**السعر:** ${money(res.price)}`]);
       await ok(i, card([`# __Purchase Complete__`, '## __تمت عملية الشراء__', LINE,
         `تم شراء **${v === 'buy_w' ? 'طاولة تصنيع الأسلحة' : 'طاولة تصنيع المخدرات'}** بمبلغ **${money(res.price)}**.`,
         `رصيدك البنكي الحالي: **${money(res.balance)}**`, LINE,
@@ -640,7 +574,7 @@ async function handle(i, client) {
     if (v === 'sell') return await i.showModal(qtyModal('cr_wsellq', 'بيع pistol', 'عدد القطع', '1')), true;
     if (v === 'give') return await i.showModal(new ModalBuilder().setCustomId('cr_wgiveq').setTitle('إعطاء سلاح').addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('target').setLabel('آيدي اللاعب أو اسمه').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(60)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel('عدد القطع').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15).setValue('1')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel('عدد القطع').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(4).setValue('1')),
     )), true;
     return true;
   }
@@ -669,8 +603,9 @@ async function handle(i, client) {
   if (i.isStringSelectMenu() && id === 'cr_bmpick') {
     const [kind, item] = i.values[0].split(':');
     return await i.showModal(new ModalBuilder().setCustomId(`cr_bmq:${kind}:${item}`).setTitle(`عرض ${bmItem(kind, item)?.name || ''}`).addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel(`الكمية (${bmUnit(kind)})`).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15)),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel(`الكمية (${bmUnit(kind)})`).setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(8)),
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('price').setLabel('السعر الإجمالي للعرض').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15).setPlaceholder('مثال: 500000')),
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('desc').setLabel('وصف (اختياري)').setStyle(TextInputStyle.Paragraph).setRequired(false).setMaxLength(300).setPlaceholder('اكتب وصف للعرض لو تبي')),
     )), true;
   }
 
@@ -692,41 +627,32 @@ async function handle(i, client) {
           embeds: [card(['# __City Message__', '## __رسالة إلى المدينة__', LINE, text, LINE].join('\n'))],
           allowedMentions: { roles: [CITY_ROLE] },
         });
+        olog(g, u, 'رسالة إلى المدينة', [`**النص:** ${text.slice(0, 900)}`]);
       } catch (e) {
         console.error('رسالة المدينة:', e.message);
         return await i.editReply({ embeds: [errEmbed('تعذر إرسال الرسالة. تأكد إن البوت يشوف الروم ويقدر يرسل فيه ويمنشن الرتبة.')] }), true;
       }
-      ownerNotify(client, g, u, 'رسالة إلى المدينة', [`**النص:** ${text}`]);
       return await i.editReply({ embeds: [card('# __Sent__\n## __تم الإرسال__\n' + LINE + '\nوصلت رسالتك إلى المدينة.\n' + LINE)] }), true;
     }
     if (id.startsWith('cr_bmq:')) {
       const [, kind, item] = id.split(':');
       await i.deferReply({ flags: EPH });
-      const res = await bmList(i, client, g, u, kind, item, i.fields.getTextInputValue('qty'), i.fields.getTextInputValue('price'));
+      const res = await bmList(i, client, g, u, kind, item, i.fields.getTextInputValue('qty'), i.fields.getTextInputValue('price'), i.fields.getTextInputValue('desc'));
       if (res.error) return await i.editReply({ embeds: [errEmbed(res.error)] }), true;
-      ownerNotify(client, g, u, 'عرض بالسوق السوداء', [`**الصنف:** ${bmItem(kind, item)?.name}`, `**الكمية:** ${fmt(res.l.qty)} ${bmUnit(kind)}`, `**السعر:** ${money(res.l.price)}`]);
       return await i.editReply({ embeds: [card(['# __Listed__', '## __تم نشر العرض__', LINE, `نُشر عرضك بالسوق السوداء باسم **مجهول**.`, `الكمية: **${fmt(res.l.qty)} ${bmUnit(kind)}** | السعر: **${money(res.l.price)}**`, 'البضاعة محجوزة لين ينباع العرض أو تسحبه.', LINE].join('\n'))] }), true;
     }
     const [kind, arg] = id.split(':');
     const qty = i.fields.getTextInputValue('qty');
     if (kind === 'cr_wresq' || kind === 'cr_dresq') {
-      const k = kind === 'cr_wresq' ? 'w' : 'd';
-      const qt = opBuyRes(g, u, k, arg, qty, 'quote');
-      if (qt.error) return await fail(i, qt.error), true;
-      const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`cr_pay:${k}:${arg}:${qt.qty}:cash`).setLabel('دفع كاش').setStyle(ButtonStyle.Success),
-        new ButtonBuilder().setCustomId(`cr_pay:${k}:${arg}:${qt.qty}:visa`).setLabel('دفع فيزا').setStyle(ButtonStyle.Primary),
-      );
-      return await ok(i, card(['# __Payment__', '## __طريقة الدفع__', LINE,
-        `**${fmt(qt.qty)} ${qt.res.name}** | الإجمالي: **${money(qt.total)}**`,
-        `> كاشك: **${money(qt.cash)}**`, `> رصيد الفيزا (البنك): **${money(qt.balance)}**`, LINE, '__اختر طريقة الدفع__'].join('\n')), [row]), true;
+      const res = opBuyRes(g, u, kind === 'cr_wresq' ? 'w' : 'd', arg, qty);
+      if (res.error) return await fail(i, res.error), true;
+      return await ok(i, card([`# __Purchase Complete__`, '## __تم الشراء__', LINE,
+        `اشتريت **${fmt(res.qty)} ${res.res.name}** بمبلغ **${money(res.total)}**.`,
+        `عندك الحين: **${fmt(res.held)}**`, `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))), true;
     }
     if (kind === 'cr_wcraftq') {
       const res = opCraftWeapon(g, u, qty);
       if (res.error) return await fail(i, res.error), true;
-      ownerNotify(client, g, u, 'تصنيع سلاح', [`**السلاح:** ${res.w.name}`, `**الدفعات:** ${fmt(res.batches)}`,
-        `**المواد المستهلكة:** ${Object.entries(res.w.need).map(([id, n]) => `${fmt(n * res.batches)} ${resName(W_RES, id)}`).join(' + ')}`,
-        `**الناتج:** ${fmt(res.made)} ${res.w.name}`]);
       return await ok(i, card(['# __Crafted__', '## __تم التصنيع__', LINE,
         `صنعت **${fmt(res.batches)} دفعة** من مواردك وطلع لك **${fmt(res.made)} ${res.w.name}**.`,
         `مخزونك من ${res.w.name}: **${fmt(res.held)}**`, LINE].join('\n'))), true;
@@ -734,9 +660,6 @@ async function handle(i, client) {
     if (kind === 'cr_dcraftq') {
       const res = opCraftDrug(g, u, arg, qty);
       if (res.error) return await fail(i, res.error), true;
-      ownerNotify(client, g, u, 'تصنيع مخدرات', [`**النوع:** ${res.d.name} (${res.d.danger})`, `**الدفعات:** ${fmt(res.batches)}`,
-        `**المواد المستهلكة:** ${Object.entries(res.d.need).map(([id, n]) => `${fmt(n * res.batches)} ${resName(D_RES, id)}`).join(' + ')}`,
-        `**الناتج:** ${fmt(res.made)} كيلو ${res.d.name}`]);
       return await ok(i, card(['# __Crafted__', '## __تم التصنيع__', LINE,
         `صنعت **${fmt(res.batches)} دفعة** من مواردك وطلع لك **${fmt(res.made)} كيلو ${res.d.name}**.`,
         `مخزونك من ${res.d.name}: **${fmt(res.held)} كيلو**`, LINE].join('\n'))), true;
@@ -744,7 +667,6 @@ async function handle(i, client) {
     if (kind === 'cr_wsellq' || kind === 'cr_dsellq') {
       const res = opSell(g, u, kind === 'cr_wsellq' ? 'w' : 'd', kind === 'cr_wsellq' ? 'pistol' : arg, qty);
       if (res.error) return await fail(i, res.error), true;
-      ownerNotify(client, g, u, res.cash ? 'بيع مخدرات (كاش)' : 'بيع أسلحة', [`**الصنف:** ${res.item.name}`, `**الكمية:** ${fmt(res.qty)}${res.cash ? ' كيلو' : ''}`, `**المبلغ:** ${money(res.total)} ${res.cash ? '(كاش)' : '(بنك)'}`]);
       return await ok(i, card(['# __Sold__', '## __تمت عملية البيع__', LINE,
         res.cash ? `بعت **${fmt(res.qty)} كيلو ${res.item.name}** واستلمت **${money(res.total)}** كاش.` : `بعت **${fmt(res.qty)} ${res.item.name}** وانودع لبنكك **${money(res.total)}**.`,
         res.cash ? 'الفلوس انضافت لكاشك، أودعها بالبنك من خيار **إيداع**.' : `رصيدك البنكي: **${money(res.balance)}**`, LINE].join('\n'))), true;
@@ -753,8 +675,6 @@ async function handle(i, client) {
       await i.deferReply({ flags: EPH });
       const res = await opGiveWeapon(client, g, u, i.fields.getTextInputValue('target'), qty);
       if (res.error) return await i.editReply({ embeds: [errEmbed(res.error)] }), true;
-      ownerNotify(client, g, u, 'إعطاء سلاح', [`**المستلم:** ${res.member} | \`${res.member.id}\``, `**الكمية:** ${fmt(res.qty)} ${WEAPONS.pistol.name}`]);
-      ownerNotify(client, g, res.member.id, 'استلام سلاح', [`**من:** <@${u}> | \`${u}\``, `**الكمية:** ${fmt(res.qty)} ${WEAPONS.pistol.name}`]);
       await i.editReply({ embeds: [card(['# __Given__', '## __تم الإعطاء__', LINE,
         `أعطيت ${res.member} عدد **${fmt(res.qty)} ${WEAPONS.pistol.name}**.`, LINE].join('\n'))] });
       res.member.user.send({ embeds: [card(['# __Weapon Received__', LINE,
