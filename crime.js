@@ -541,6 +541,249 @@ async function ownerInventory(message) {
   await flush();
 }
 
+/* ===================== رئيس العصابات ===================== */
+// -رئيس العصابات (بالخاص): لوحة تحكم بكل المجرمين (اللي عندهم طاولة أسلحة أو مصنع مخدرات).
+// هوياتهم مخفية عن الرئيس وتظهر له كـ "مجهول N" (رقم ثابت لكل مجرم).
+// صلاحية الرئيس: مالك البوت دائماً، أو من عيّنه المالك بـ -رئيس-تعيين <آيدي>، أو من عنده رتبة GANG_BOSS_ROLE_ID.
+const BOSS_TRIGGERS = new Set(['-رئيس العصابات', '-رئيس-العصابات', '-رئيس_العصابات', '-رئيسالعصابات']);
+const hasTable = r => !!(r.weaponTable || r.drugTable);
+const tablesText = r => [r.weaponTable ? 'طاولة أسلحة' : '', r.drugTable ? 'مصنع مخدرات' : ''].filter(Boolean).join(' + ');
+
+async function bossGuildFor(client, u) {
+  const db = load(); const c = crimeDb(db);
+  const stored = (c.bosses || []).includes(u);
+  const owner = await isOwner(u);
+  const guilds = [...client.guilds.cache.values()];
+  let roleGuild = null;
+  const roleIds = String(process.env.GANG_BOSS_ROLE_ID || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (roleIds.length) {
+    for (const gl of guilds) {
+      const m = await gl.members.fetch(u).catch(() => null);
+      if (m && roleIds.some(rid => m.roles.cache.has(rid))) { roleGuild = gl; break; }
+    }
+  }
+  if (!stored && !owner && !roleGuild) return null;
+  return roleGuild?.id || guildFor(client, u) || (process.env.GUILD_ID && client.guilds.cache.has(process.env.GUILD_ID) ? process.env.GUILD_ID : null) || guilds[0]?.id || null;
+}
+
+// كل المجرمين بالسيرفر (ما عدا الرئيس) مع رقمهم المجهول الثابت
+function criminals(db, g, exceptId) {
+  const c = crimeDb(db); const out = []; out.dirty = false;
+  for (const [key, r] of Object.entries(c.users)) {
+    const [kg, ku] = key.split(':');
+    if (kg !== g || ku === exceptId || !hasTable(r)) continue;
+    r.wRes ||= {}; r.weapons ||= {}; r.dRes ||= {}; r.drugs ||= {}; // سجلات قديمة ممكن تنقصها بعض الخانات
+    if (!r.alias) { c.aliasSeq ||= {}; c.aliasSeq[g] = (c.aliasSeq[g] || 0) + 1; r.alias = c.aliasSeq[g]; out.dirty = true; }
+    out.push({ userId: ku, r, alias: r.alias });
+  }
+  return out.sort((a, b) => a.alias - b.alias);
+}
+function findAlias(db, g, alias, exceptId) { return criminals(db, g, exceptId).find(x => x.alias === Number(alias)) || null; }
+function aliasOf(db, g, u) { // رقم مجهول لأي لاعب (للردود)
+  const c = crimeDb(db); const r = userRec(db, g, u);
+  if (!r.alias) { c.aliasSeq ||= {}; c.aliasSeq[g] = (c.aliasSeq[g] || 0) + 1; r.alias = c.aliasSeq[g]; }
+  return r.alias;
+}
+
+const bossMenuRow = () => new ActionRowBuilder().addComponents(
+  new StringSelectMenuBuilder().setCustomId('cr_bossmenu').setPlaceholder('لوحة تحكم رئيس العصابات').addOptions(
+    { label: 'عرض المجرمين', value: 'list', description: 'كل من عنده مصنع مخدرات أو طاولة تصنيع (بدون أسماء)' },
+    { label: 'إرسال رسالة لمجرم', value: 'msg', description: 'رسالة باسم رئيس العصابات وهو يقدر يرد عليها' },
+    { label: 'سحب مخدرات أو أسلحة', value: 'take', description: 'تسحب كمية من مجرم وتنضاف لمخزونك' },
+    { label: 'توزيع مخدرات على كل المجرمين', value: 'dist', description: 'توزع من مخزونك (لازم تكون صنعتها)' },
+    { label: 'مخزوني', value: 'mine', description: 'الأسلحة والمخدرات اللي معك' },
+  ));
+function bossPanelEmbed(n) {
+  return card(['# __Gang Boss__', '## __لوحة رئيس العصابات__', LINE,
+    'تتحكم بكل المجرمين من هنا. هوياتهم مخفية وتظهر لك كـ **مجهول + رقم**.',
+    `> عدد المجرمين الحالي: **${fmt(n)}**`, LINE, '__اختر من القائمة__'].join('\n'));
+}
+function bossListEmbed(list) {
+  if (!list.length) return card(['# __Criminals__', '## __المجرمين__', LINE, 'ما فيه أحد عنده طاولة تصنيع أو مصنع مخدرات حالياً.', LINE].join('\n'));
+  let shown = 0, body = '';
+  for (const x of list) {
+    const line = `**مجهول ${x.alias}** — أسلحة: ${x.r.weaponTable ? '✅' : '❌'} | مخدرات: ${x.r.drugTable ? '✅' : '❌'}\n`;
+    if (body.length + line.length > 3600) break;
+    body += line; shown++;
+  }
+  return card(['# __Criminals__', '## __المجرمين__', LINE, `**العدد:** ${fmt(list.length)}`, LINE, body.trimEnd(), shown < list.length ? `\n…و ${fmt(list.length - shown)} آخرين` : '', LINE].filter(Boolean).join('\n'));
+}
+function bossPicker(list, action, page, title) {
+  const PAGE = 25; const pages = Math.max(1, Math.ceil(list.length / PAGE));
+  page = Math.min(Math.max(Number(page) || 0, 0), pages - 1);
+  const menu = new StringSelectMenuBuilder().setCustomId(`cr_bosspick:${action}`).setPlaceholder('اختر المجرم')
+    .addOptions(list.slice(page * PAGE, page * PAGE + PAGE).map(x => ({ label: `مجهول ${x.alias}`, value: String(x.alias), description: tablesText(x.r) })));
+  const comps = [new ActionRowBuilder().addComponents(menu)];
+  if (pages > 1) comps.push(new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`cr_bosspg:${action}:${page - 1}`).setLabel('السابق').setStyle(ButtonStyle.Secondary).setDisabled(page === 0),
+    new ButtonBuilder().setCustomId(`cr_bosspg:${action}:${page + 1}`).setLabel('التالي').setStyle(ButtonStyle.Secondary).setDisabled(page >= pages - 1),
+  ));
+  return { embeds: [card(['# __Gang Boss__', `## __${title}__`, LINE, `**المجرمين:** ${fmt(list.length)}${pages > 1 ? ` | صفحة ${page + 1}/${pages}` : ''}`, LINE, '__اختر المجرم__'].join('\n'))], components: comps };
+}
+const bossMsgModal = alias => new ModalBuilder().setCustomId(`cr_bossmsgq:${alias}`).setTitle(`رسالة إلى مجهول ${alias}`).addComponents(
+  new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('title').setLabel('عنوان الرسالة').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(100)),
+  new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('body').setLabel('نص الرسالة').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1500)),
+);
+const dmSafe = async (client, userId, payload) => { try { const us = await client.users.fetch(userId); await us.send(payload); return true; } catch { return false; } };
+
+async function bossAuth(i, client) {
+  if (i.guild) { await i.reply({ content: 'لوحة رئيس العصابات تشتغل **بالخاص** فقط. اكتب -رئيس العصابات للبوت بالخاص.', flags: EPH }); return null; }
+  const g = await bossGuildFor(client, i.user.id);
+  if (!g) { await fail(i, 'هذي اللوحة لرئيس العصابات فقط.'); return null; }
+  return g;
+}
+
+async function handleBoss(i, client) {
+  const id = i.customId; const u = i.user.id;
+
+  /* ---- ردود المجرم على رئيس العصابات (ما تحتاج صلاحية رئيس) ---- */
+  if (i.isButton() && id.startsWith('cr_bossrep:')) {
+    const [, g, boss] = id.split(':');
+    await i.showModal(new ModalBuilder().setCustomId(`cr_bossrepq:${g}:${boss}`).setTitle('الرد على رئيس العصابات').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('body').setLabel('ردك').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1500)),
+    ));
+    return true;
+  }
+  if (i.isModalSubmit() && id.startsWith('cr_bossrepq:')) {
+    const [, g, boss] = id.split(':');
+    const text = i.fields.getTextInputValue('body').trim();
+    const db = load(); const r = crimeDb(db).users[`${g}:${u}`];
+    if (!r || !hasTable(r)) { await fail(i, 'ما تقدر ترد على هالرسالة.'); return true; }
+    const alias = aliasOf(db, g, u); save(db);
+    const sent = await dmSafe(client, boss, {
+      embeds: [card(['# __Reply__', `## __رد من مجهول ${alias}__`, LINE, text, LINE].join('\n'))],
+      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`cr_bossto:${alias}`).setLabel(`رد على مجهول ${alias}`).setStyle(ButtonStyle.Primary))],
+    });
+    if (!sent) { await fail(i, 'تعذر إيصال ردك لرئيس العصابات.'); return true; }
+    olog(g, u, 'رد على رئيس العصابات', [`**الرد:** ${text}`]);
+    await ok(i, card(['# __Sent__', '## __تم إرسال ردك__', LINE, 'وصل ردك لرئيس العصابات.', LINE].join('\n')));
+    return true;
+  }
+
+  /* ---- باقي اللوحة: للرئيس فقط ---- */
+  const g = await bossAuth(i, client); if (!g) return true;
+
+  if (i.isButton() && id.startsWith('cr_bossto:')) { // رد الرئيس على مجرم من زر الرد
+    const db = load(); const t = findAlias(db, g, id.split(':')[1], u);
+    if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
+    await i.showModal(bossMsgModal(t.alias)); return true;
+  }
+  if (i.isButton() && id.startsWith('cr_bosspg:')) {
+    const [, action, page] = id.split(':');
+    const db = load(); const list = criminals(db, g, u); if (list.dirty) save(db);
+    await i.update(bossPicker(list, action, page, action === 'msg' ? 'إرسال رسالة' : 'سحب من مجرم')); return true;
+  }
+
+  if (i.isStringSelectMenu() && id === 'cr_bossmenu') {
+    const v = i.values[0];
+    const db = load(); const list = criminals(db, g, u); if (list.dirty) save(db);
+    if (v === 'list') { await ok(i, bossListEmbed(list)); return true; }
+    if (v === 'mine') {
+      const r = userRec(db, g, u);
+      await ok(i, card(['# __My Stock__', '## __مخزونك__', LINE, ...holdingsLines(db, g, u).slice(0, 4), LINE].join('\n'))); return true;
+    }
+    if (v === 'msg' || v === 'take') {
+      if (!list.length) { await fail(i, 'ما فيه مجرمين حالياً.'); return true; }
+      await i.reply({ ...bossPicker(list, v, 0, v === 'msg' ? 'إرسال رسالة' : 'سحب من مجرم'), flags: EPH }); return true;
+    }
+    if (v === 'dist') {
+      if (!list.length) { await fail(i, 'ما فيه مجرمين حالياً.'); return true; }
+      const br = userRec(db, g, u);
+      await ok(i, card(['# __Distribution__', '## __توزيع مخدرات__', LINE, `بيوصل لكل المجرمين (**${fmt(list.length)}**) نفس الكمية من مخزونك.`, LINE, '__اختر المخدر__'].join('\n')), [
+        new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('cr_bossdist').setPlaceholder('اختر المخدر')
+          .addOptions(DRUGS.map(d => ({ label: d.name, value: d.id, description: `عندك: ${fmt(br.drugs[d.id] || 0)} كيلو` })))),
+      ]);
+      return true;
+    }
+    return true;
+  }
+
+  if (i.isStringSelectMenu() && id.startsWith('cr_bosspick:')) {
+    const action = id.split(':')[1]; const alias = i.values[0];
+    const db = load(); const t = findAlias(db, g, alias, u);
+    if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
+    if (action === 'msg') { await i.showModal(bossMsgModal(t.alias)); return true; }
+    // سحب: نختار الصنف (ونبين كم عنده)
+    const opts = [
+      ...DRUGS.map(d => ({ label: d.name, value: `d:${d.id}`, description: `مخدرات | عنده: ${fmt(t.r.drugs[d.id] || 0)} كيلو` })),
+      ...Object.values(WEAPONS).map(w => ({ label: w.name, value: `w:${w.id}`, description: `أسلحة | عنده: ${fmt(t.r.weapons[w.id] || 0)} قطعة` })),
+    ];
+    await i.update({ embeds: [card(['# __Gang Boss__', `## __سحب من مجهول ${t.alias}__`, LINE, '__اختر اللي تبي تسحبه__'].join('\n'))], components: [
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`cr_bossitem:${t.alias}`).setPlaceholder('اختر الصنف').addOptions(opts)),
+    ] });
+    return true;
+  }
+  if (i.isStringSelectMenu() && id.startsWith('cr_bossitem:')) {
+    const alias = id.split(':')[1]; const [kind, item] = i.values[0].split(':');
+    await i.showModal(qtyModal(`cr_bosstakeq:${alias}:${kind}:${item}`, `سحب من مجهول ${alias}`, 'الكمية')); return true;
+  }
+  if (i.isStringSelectMenu() && id === 'cr_bossdist') {
+    const d = DRUGS.find(x => x.id === i.values[0]);
+    if (!d) { await fail(i, 'مخدر غير معروف.'); return true; }
+    await i.showModal(qtyModal(`cr_bossdistq:${d.id}`, `توزيع ${d.name}`, 'الكمية لكل مجرم (كيلو)')); return true;
+  }
+
+  /* ---- تنفيذ العمليات (نماذج) ---- */
+  if (i.isModalSubmit() && id.startsWith('cr_bossmsgq:')) {
+    const alias = id.split(':')[1];
+    const title = i.fields.getTextInputValue('title').trim(); const body = i.fields.getTextInputValue('body').trim();
+    const db = load(); const t = findAlias(db, g, alias, u);
+    if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
+    const sent = await dmSafe(client, t.userId, {
+      embeds: [card(['# __Gang Boss__', '## __رسالة من رئيس العصابات__', LINE, `**${title}**`, body, LINE].join('\n'))],
+      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`cr_bossrep:${g}:${u}`).setLabel('الرد').setStyle(ButtonStyle.Primary))],
+    });
+    if (!sent) { await fail(i, `تعذر إرسال الرسالة لـ **مجهول ${t.alias}** (خاصه مقفول).`); return true; }
+    olog(g, u, 'رئيس العصابات: رسالة لمجرم', [`**المستلم:** ${whoText(g, t.userId)} (مجهول ${t.alias})`, `**العنوان:** ${title}`, `**النص:** ${body}`]);
+    await ok(i, card(['# __Sent__', '## __تم الإرسال__', LINE, `وصلت رسالتك لـ **مجهول ${t.alias}**، وبيقدر يرد عليك.`, LINE].join('\n')));
+    return true;
+  }
+
+  if (i.isModalSubmit() && id.startsWith('cr_bosstakeq:')) {
+    const [, alias, kind, itemId] = id.split(':');
+    const q = parseQty(i.fields.getTextInputValue('qty')); if (q.error) { await fail(i, q.error); return true; }
+    const item = kind === 'w' ? WEAPONS[itemId] : DRUGS.find(d => d.id === itemId);
+    if (!item) { await fail(i, 'صنف غير معروف.'); return true; }
+    const db = load(); const t = findAlias(db, g, alias, u);
+    if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
+    const unit = bmUnit(kind); const src = kind === 'w' ? t.r.weapons : t.r.drugs; const have = src[item.id] || 0;
+    if (have < q.value) { await fail(i, `**مجهول ${t.alias}** ما عنده كمية كافية.\nعنده: **${fmt(have)}** ${unit} من ${item.name}.`); return true; }
+    src[item.id] = have - q.value; if (!src[item.id]) delete src[item.id];
+    const br = userRec(db, g, u); const dst = kind === 'w' ? br.weapons : br.drugs;
+    dst[item.id] = (dst[item.id] || 0) + q.value;
+    save(db);
+    const left = src[item.id] || 0;
+    const notified = await dmSafe(client, t.userId, { embeds: [card(['# __Gang Boss__', `## __تم سحب ${kind === 'w' ? 'أسلحتك' : 'مخدراتك'}__`, LINE,
+      `تم سحب **${fmt(q.value)} ${unit} ${item.name}** من مخزونك من قبل **رئيس العصابات**.`, `> المتبقي عندك: **${fmt(left)}** ${unit}`, LINE].join('\n'))] });
+    olog(g, u, 'رئيس العصابات: سحب من مجرم', [`**من:** ${whoText(g, t.userId)} (مجهول ${t.alias})`, `**الصنف:** ${item.name}`, `**الكمية:** ${fmt(q.value)} ${unit}`]);
+    await ok(i, card(['# __Withdrawn__', '## __تم السحب__', LINE, `سحبت **${fmt(q.value)} ${unit} ${item.name}** من **مجهول ${t.alias}** وانضافت لمخزونك.`,
+      `> مخزونك من ${item.name}: **${fmt(dst[item.id])}** ${unit}`, notified ? '' : '> (تعذر إشعاره: خاصه مقفول)', LINE].filter(Boolean).join('\n')));
+    return true;
+  }
+
+  if (i.isModalSubmit() && id.startsWith('cr_bossdistq:')) {
+    const drug = DRUGS.find(d => d.id === id.split(':')[1]);
+    if (!drug) { await fail(i, 'مخدر غير معروف.'); return true; }
+    const q = parseQty(i.fields.getTextInputValue('qty')); if (q.error) { await fail(i, q.error); return true; }
+    const db = load(); const list = criminals(db, g, u);
+    if (!list.length) { await fail(i, 'ما فيه مجرمين حالياً.'); return true; }
+    const total = q.value * list.length;
+    const br = userRec(db, g, u); const have = br.drugs[drug.id] || 0;
+    if (have < total) { await fail(i, `ما عندك كمية كافية للتوزيع (لازم تصنعها أول).\nالمطلوب: **${fmt(total)}** كيلو (${fmt(q.value)} × ${fmt(list.length)} مجرم)\nعندك: **${fmt(have)}** كيلو من ${drug.name}.`); return true; }
+    br.drugs[drug.id] = have - total; if (!br.drugs[drug.id]) delete br.drugs[drug.id];
+    for (const x of list) x.r.drugs[drug.id] = (x.r.drugs[drug.id] || 0) + q.value;
+    save(db);
+    const results = await Promise.all(list.map(x => dmSafe(client, x.userId, { embeds: [card(['# __Gang Boss__', '## __استلام مخدرات__', LINE,
+      `استلمت **${fmt(q.value)} كيلو ${drug.name}** من **رئيس العصابات**.`, LINE].join('\n'))] })));
+    const failed = results.filter(r => !r).length;
+    olog(g, u, 'رئيس العصابات: توزيع مخدرات', [`**المخدر:** ${drug.name}`, `**لكل مجرم:** ${fmt(q.value)} كيلو`, `**عدد المجرمين:** ${fmt(list.length)}`, `**الإجمالي:** ${fmt(total)} كيلو`]);
+    await ok(i, card(['# __Distributed__', '## __تم التوزيع__', LINE, `وزّعت **${fmt(q.value)} كيلو ${drug.name}** على **${fmt(list.length)}** مجرم (الإجمالي ${fmt(total)} كيلو).`,
+      `> المتبقي عندك: **${fmt(br.drugs[drug.id] || 0)}** كيلو`, failed ? `> تعذر إشعار ${fmt(failed)} منهم (خاصهم مقفول) لكن المخدرات وصلتهم.` : '', LINE].filter(Boolean).join('\n')));
+    return true;
+  }
+  return true;
+}
+
 const TRIGGERS = new Set(['-اجرام', '-إجرام', '-الاجرام', '-الإجرام']);
 const OWNER_TRIGGERS = new Set(['-جرد', '-جرد-اجرام', '-جرد-الاجرام']);
 
@@ -551,6 +794,28 @@ async function onMessage(message, client) {
   if (OWNER_TRIGGERS.has(text)) { // جرد المالك: غير المالك يتجاهل تماماً
     if (!(await isOwner(message.author.id))) return false;
     await ownerInventory(message);
+    return true;
+  }
+  /* ---- رئيس العصابات ---- */
+  const bm = text.match(/^-رئيس-(تعيين|حذف)\s+(?:<@!?)?(\d{15,22})>?$/); // أوامر المالك لتعيين الرؤساء
+  if (bm || text === '-رؤساء-العصابات') {
+    if (!(await isOwner(message.author.id))) return false;
+    const db = load(); const c = crimeDb(db); c.bosses ||= [];
+    if (bm) {
+      const target = bm[2];
+      if (bm[1] === 'تعيين') { if (!c.bosses.includes(target)) c.bosses.push(target); } else c.bosses = c.bosses.filter(x => x !== target);
+      save(db);
+      await message.channel.send({ embeds: [note(bm[1] === 'تعيين' ? `تم تعيين <@${target}> رئيس عصابات.` : `تم سحب صلاحية رئيس العصابات من <@${target}>.`)] });
+    } else {
+      await message.channel.send({ embeds: [note(c.bosses.length ? `**رؤساء العصابات:**\n${c.bosses.map(x => `<@${x}> | \`${x}\``).join('\n')}` : 'ما فيه رؤساء معيّنين (المالك دائماً عنده الصلاحية).')] });
+    }
+    return true;
+  }
+  if (BOSS_TRIGGERS.has(text)) {
+    const bg = await bossGuildFor(client, message.author.id);
+    if (!bg) { await message.channel.send({ embeds: [errEmbed('هذا الأمر لرئيس العصابات فقط.')] }); return true; }
+    const db = load(); const list = criminals(db, bg, message.author.id); if (list.dirty) save(db);
+    await message.channel.send({ embeds: [bossPanelEmbed(list.length)], components: [bossMenuRow()] });
     return true;
   }
   if (!TRIGGERS.has(text)) return false;
@@ -587,6 +852,7 @@ async function handle(i, client) {
   }
   const id = i.customId;
   if (!id || !id.startsWith('cr_')) return false;
+  if (id.startsWith('cr_boss')) return await handleBoss(i, client);
   if (i.isButton() && (id.startsWith('cr_bmbuy:') || id.startsWith('cr_bmcancel:'))) return await handleBm(i, client);
   if (i.guild && !id.startsWith('cr_bm')) { await i.reply({ content: 'نظام الإجرام يشتغل **بالخاص** فقط. اكتب -اجرام للبوت بالخاص.', flags: 64 }); return true; }
   const u = i.user.id;
