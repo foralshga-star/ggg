@@ -406,7 +406,8 @@ async function bmList(i, client, g, u, kind, itemId, qtyText, priceText, descTex
   return { l };
 }
 
-async function bmPick(i, r, kind) {
+async function bmPick(i, r, kind, g) {
+  if (kind === 'd' && drugLocked(load(), g)) return await fail(i, DRUG_LOCK_MSG);
   const list = kind === 'w' ? Object.keys(r.weapons).map(id => WEAPONS[id]).filter(Boolean) : DRUGS.filter(d => r.drugs[d.id]);
   if (!list.length) return await fail(i, 'ما عندك شي في المخزون تعرضه.');
   const menu = new ActionRowBuilder().addComponents(
@@ -501,7 +502,7 @@ async function handleBmMenu(i) {
     return await ok(i, card(['# __Stealth Activated__', '## __تم تفعيل ميزة الإخفاء__', LINE, 'من الحين أي شراء من السوق السوداء **ما يظهر في سجلك** ولا أحد يراقبه.', `رصيدك البنكي: **${money(gt.acct.balance)}**`, LINE].join('\n'))), true;
   }
   const r = userRec(db, g, u);
-  return await bmPick(i, r, v === 'drugs' ? 'd' : 'w'), true;
+  return await bmPick(i, r, v === 'drugs' ? 'd' : 'w', g), true;
 }
 
 /* ===================== مخزون اللاعبين وجرد المالك ===================== */
@@ -962,13 +963,14 @@ async function handle(i, client) {
     const v = i.values[0];
     const db = load(); const r = userRec(db, g, u);
     if (!r.drugTable) return await fail(i, 'ما عندك طاولة مخدرات.'), true;
+    if ((v === 'sell' || v === 'buy') && drugLocked(db, g)) return await fail(i, DRUG_LOCK_MSG), true;
     if (v === 'res') return await ok(i, resView('Drug Resources', r.dRes, D_RES)), true;
     if (v === 'inv') return await ok(i, drugInv(r)), true;
     if (v === 'buy') return await ok(i, card('# __Buy Materials__\n## __شراء المواد__\n' + LINE + '\n' + D_RES.map(x => `> **${x.name}**: ${fmt(x.price)} ريال للوحدة`).join('\n')),
       [pickMenu('cr_dres', 'اختر المادة', D_RES, x => `${fmt(x.price)} ريال للوحدة`)]), true;
     if (v === 'craft') return await ok(i, card('# __Craft__\n## __تصنيع المواد__\n' + LINE + '\n' + DRUGS.map(d => `> **${d.name}** (${d.danger}) | الدفعة: ${needText(d.need, D_RES)} = ${d.yield} كيلو | البيع ${fmt(d.sell)}`).join('\n')),
       [pickMenu('cr_dcraft', 'اختر النوع', DRUGS, d => `${d.danger} | الدفعة تطلع ${d.yield} كيلو`)]), true;
-    if (v === 'bm') return await bmPick(i, r, 'd'), true;
+    if (v === 'bm') return await bmPick(i, r, 'd', g), true;
     if (v === 'sell') {
       const owned = DRUGS.filter(d => r.drugs[d.id]);
       if (!owned.length) return await fail(i, 'ما عندك مخزون تبيعه.'), true;
@@ -988,6 +990,7 @@ async function handle(i, client) {
   }
 
   /* ---- اختيارات تفتح مودال الكمية ---- */
+  if (i.isStringSelectMenu() && (id === 'cr_dres' || id === 'cr_dsell') && drugLocked(load(), g)) return await fail(i, DRUG_LOCK_MSG), true;
   if (i.isStringSelectMenu() && id === 'cr_wres') return await i.showModal(qtyModal(`cr_wresq:${i.values[0]}`, `شراء ${resName(W_RES, i.values[0])}`, 'الكمية', '100')), true;
   if (i.isStringSelectMenu() && id === 'cr_dres') return await i.showModal(qtyModal(`cr_dresq:${i.values[0]}`, `شراء ${resName(D_RES, i.values[0])}`, 'الكمية', '10')), true;
   if (i.isStringSelectMenu() && id === 'cr_dcraft') return await i.showModal(qtyModal(`cr_dcraftq:${i.values[0]}`, `تصنيع ${DRUGS.find(d => d.id === i.values[0])?.name}`, 'عدد الدفعات', '1')), true;
