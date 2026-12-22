@@ -1042,4 +1042,17 @@ async function handle(i, client) {
   return false;
 }
 
-module.exports = { handle, onMessage, commands, WEAPONS, DRUGS };
+// إعطاء مخدرات من مالك البوت (لوحة -drft): تنضاف لمخزون اللاعب ويوصله إشعار
+async function ownerGiveDrug(client, g, uid, drugId, qtyText) {
+  const drug = DRUGS.find(d => d.id === drugId);
+  if (!drug) return { error: 'مخدر غير معروف.' };
+  const q = parseQty(qtyText); if (q.error) return q;
+  const db = load(); const r = userRec(db, g, uid);
+  r.drugs[drug.id] = (r.drugs[drug.id] || 0) + q.value;
+  save(db);
+  const notified = await dmSafe(client, uid, { embeds: [card(['# __Delivery__', '## __استلام مخدرات__', LINE,
+    `استلمت **${fmt(q.value)} كيلو ${drug.name}** من **الإدارة**.`, `> مخزونك من ${drug.name}: **${fmt(r.drugs[drug.id])}** كيلو`, LINE].join('\n'))] });
+  return { drug, qty: q.value, total: r.drugs[drug.id], notified };
+}
+
+module.exports = { handle, onMessage, commands, WEAPONS, DRUGS, ownerGiveDrug };

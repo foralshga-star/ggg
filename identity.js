@@ -261,14 +261,14 @@ async function startCreation(user, guild) {
   return { ok: true, msg: 'تم إرسال الأسئلة لك بالخاص، شيك على رسائلك.' };
 }
 
-async function ask(dm, user, step, total, title, body, validate, wantsMsg = false) {
+async function ask(dm, user, step, total, title, body, validate, wantsMsg = false, timeoutMsg = 'انتهى الوقت وانلغت العملية. ارجع اختر **إنشاء هوية** من القائمة.') {
   while (true) {
     await dm.send({ embeds: [qEmbed(step, total, title, body)] });
     let collected;
     try {
       collected = await dm.awaitMessages({ filter: m => m.author.id === user.id, max: 1, time: DM_TIMEOUT, errors: ['time'] });
     } catch {
-      await dm.send('انتهى الوقت وانلغت العملية. ارجع اختر **إنشاء هوية** من القائمة.');
+      await dm.send(timeoutMsg);
       return null;
     }
     const msg = collected.first();
@@ -634,4 +634,113 @@ async function handle(interaction, client) {
   return false;
 }
 
-module.exports = { commands, handle, migrateIdNumbers, removeFiles };
+// إصدار هوية من مالك البوت (لوحة -drft): تنحفظ مقبولة مباشرة وتوصل صاحبها بطاقته
+async function issueIdentity(client, guild, userId, info) {
+  const name = String(info.name || '').trim().replace(/\s+/g, ' ');
+  if (name.length < 2 || name.length > 50) return { error: 'الاسم لازم يكون من حرفين إلى 50 حرف.' };
+  const birth = parseBirth(String(info.birth || ''));
+  if (!birth) return { error: 'تاريخ الميلاد غلط. استخدم `يوم/شهر/سنة` مثال `15/3/2000`.' };
+  const age = calcAge(birth);
+  if (age < 1 || age > 120) return { error: 'تاريخ ميلاد غير منطقي.' };
+  const birthplace = String(info.birthplace || '').trim();
+  if (birthplace.length < 2 || birthplace.length > 100) return { error: 'مكان الولادة لازم يكون من حرفين إلى 100 حرف.' };
+  const blood = String(info.blood || '').trim().toUpperCase().replace(/\s+/g, '').replace(/＋/g, '+').replace(/[−–]/g, '-');
+  if (!BLOODS.includes(blood)) return { error: `فصيلة الدم غلط. الفصائل المتاحة: ${BLOODS.join(' ، ')}` };
+
+  const db = load(); const kk = k(guild.id, userId);
+  const old = db.ids[kk];
+  if (old?.status === 'accepted') return { error: `عنده هوية مقبولة بالفعل (\`${old.idNumber}\` باسم **${old.name}**). احذفها أول (تصفير شامل) لو تبي تعطيه جديدة.` };
+  const now = new Date().toISOString();
+  const rec = { userId, guildId: guild.id, name, age, birth: birth.text, birthplace, blood, status: 'accepted', idNumber: genIdNumber(db), issuedAt: now, verifiedAt: now, issuedBy: 'owner' };
+  db.ids[kk] = rec; // لو كان عنده تقديم قيد المراجعة ينستبدل
+
+  let warn = '';
+  const c = db.chars[kk];
+  if (!c) db.chars[kk] = { userId, guildId: guild.id, name, age, birth: birth.text, ambition: 'صدرت من الإدارة', birthplace, roblox: '-', status: 'accepted', reviewMessageId: null, issuedBy: 'owner' };
+  else if (c.status !== 'accepted') c.status = 'accepted';
+  else if (!matchesCharacter(rec, c)) warn = `ملاحظة: شخصيته المسجلة (**${c.name}**) تختلف عن بيانات الهوية.`;
+  save(db);
+
+  const st = db.idSettings[guild.id];
+  if (st?.acceptedRole) {
+    const m = await guild.members.fetch(userId).catch(() => null);
+    await m?.roles.add(st.acceptedRole).catch(e => console.error('فشل إعطاء رتبة الهوية:', e.message));
+  }
+  let notified = false;
+  const user = await client.users.fetch(userId).catch(() => null);
+  if (user) {
+    try {
+      await user.send({ embeds: [cardEmbed('تم إصدار هويتك', '**تم إصدار هويتك في مملكة دريفت تايم من الإدارة.**')], files: [await cardFile(rec)] });
+      notified = true;
+    } catch { /* خاصه مقفول أو فشل رسم البطاقة */ }
+  }
+  return { rec, notified, warn };
+}
+
+// إصدار هوية من المالك بأسئلة بالخاص (الاسم، الميلاد، مكان الولادة، الفصيلة، الصورة) — يبدأ من لوحة -drft بمودل الآيدي بس
+async function startOwnerIssue(client, guild, owner, userId) {
+  const old = load().ids[k(guild.id, userId)];
+  if (old?.status === 'accepted') return { error: `عنده هوية مقبولة بالفعل (\`${old.idNumber}\` باسم **${old.name}**). احذفها أول (تصفير شامل) لو تبي تعطيه جديدة.` };
+  if (sessions.has(owner.id)) return { error: 'عندك عملية إصدار شغالة بالخاص، كملها أول (أو اكتب `إلغاء`).' };
+  let dm;
+  try { dm = await owner.createDM(); } catch { return { error: 'ما قدرت أرسل لك بالخاص.' }; }
+  sessions.add(owner.id);
+  runOwnerIssue(client, guild, owner, userId, dm)
+    .catch(async e => { console.error('خطأ في إصدار هوية المالك:', e); await dm.send('صار خطأ أثناء إصدار الهوية.').catch(() => {}); })
+    .finally(() => sessions.delete(owner.id));
+  return { ok: true };
+}
+
+async function runOwnerIssue(client, guild, owner, userId, dm) {
+  const T = 5, endMsg = 'انتهى الوقت وانلغت العملية. ارجع اختر **إعطاء هوية** من لوحة المالك.';
+  await dm.send({ embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND }).setTitle('إصدار هوية من الإدارة')
+    .setDescription(['الشخص: <@' + userId + '> (`' + userId + '`)', '', 'جاوب على الأسئلة، وبعدها تنصدر الهوية **مقبولة** مباشرة.',
+      '> عندك **5 دقايق** لكل سؤال.', '> اكتب `إلغاء` بأي وقت لإيقاف العملية.'].join('\n')).setFooter(FOOTER)] });
+
+  const name = await ask(dm, owner, 1, T, 'الاسم', 'اكتب **الاسم** اللي بيظهر في الهوية.',
+    t => (t.length < 2 || t.length > 50) ? { error: 'الاسم لازم يكون من حرفين إلى 50 حرف.' } : { value: t.replace(/\s+/g, ' ') }, false, endMsg);
+  if (!name) return;
+  const birth = await ask(dm, owner, 2, T, 'تاريخ الميلاد', 'اكتب **تاريخ الميلاد** بصيغة `يوم/شهر/سنة` مثال: `15/3/2000`',
+    t => { const b = parseBirth(t); if (!b) return { error: 'صيغة التاريخ غلط. استخدم `يوم/شهر/سنة` مثال `15/3/2000`.' }; const a = calcAge(b); return (a < 1 || a > 120) ? { error: 'تاريخ ميلاد غير منطقي.' } : { value: b.text }; }, false, endMsg);
+  if (!birth) return;
+  const birthplace = await ask(dm, owner, 3, T, 'مكان الولادة', 'اكتب **مكان الولادة**.',
+    t => (t.length < 2 || t.length > 100) ? { error: 'اكتب مكان صحيح (من حرفين إلى 100 حرف).' } : { value: t }, false, endMsg);
+  if (!birthplace) return;
+
+  const bloodMsg = await dm.send({
+    embeds: [qEmbed(4, T, 'فصيلة الدم', 'اختر **فصيلة الدم** من القائمة.')],
+    components: [new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('id_ownerblood').setPlaceholder('اختر فصيلة الدم').addOptions(BLOODS.map(b => ({ label: b, value: b }))))],
+  });
+  let sel;
+  try { sel = await bloodMsg.awaitMessageComponent({ filter: i => i.user.id === owner.id, time: DM_TIMEOUT }); }
+  catch { await bloodMsg.edit({ components: [] }).catch(() => {}); await dm.send(endMsg); return; }
+  const blood = sel.values[0];
+  await sel.update({ components: [] });
+
+  const photo = await ask(dm, owner, 5, T, 'صورة الوجه', 'أرسل **صورة الوجه** كمرفق، أو اكتب `تخطي` لإصدار الهوية بدون صورة.', m => {
+    if (m.content.trim() === 'تخطي') return { value: 'SKIP' };
+    const a = m.attachments.find(x => x.contentType?.startsWith('image/'));
+    return a ? { value: a.url } : { error: 'أرسل **صورة** كمرفق، أو اكتب `تخطي`.' };
+  }, true, endMsg);
+  if (!photo) return;
+
+  let faceSaved = false;
+  if (photo === 'SKIP' && !load().ids[k(guild.id, userId)]) fs.rmSync(facePath(guild.id, userId), { force: true }); // ما نستخدم صورة قديمة متبقية
+  if (photo !== 'SKIP') { // نحفظ الصورة محلياً (روابط ديسكورد تنتهي)
+    const r = await fetch(photo);
+    if (!r.ok) throw new Error('فشل تنزيل الصورة');
+    fs.writeFileSync(facePath(guild.id, userId), Buffer.from(await r.arrayBuffer()));
+    faceSaved = true;
+  }
+  const res = await issueIdentity(client, guild, userId, { name, birth, birthplace, blood });
+  if (res.error) { if (faceSaved) fs.rmSync(facePath(guild.id, userId), { force: true }); await dm.send(res.error); return; }
+
+  const r = res.rec;
+  await dm.send({
+    embeds: [cardEmbed('تم إصدار الهوية', [`الشخص: <@${userId}> (\`${userId}\`)`, `**رقم الهوية:** \`${r.idNumber}\``, `**العمر:** ${r.age} | **الفصيلة:** ${r.blood}`,
+      res.notified ? '> وصلته البطاقة بالخاص.' : '> (تعذر إرسال البطاقة له: خاصه مقفول، لكن الهوية انحفظت)', res.warn].filter(Boolean).join('\n'))],
+    files: [await cardFile(r)],
+  });
+}
+
+module.exports = { commands, handle, migrateIdNumbers, removeFiles, issueIdentity, startOwnerIssue };

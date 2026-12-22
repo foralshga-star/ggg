@@ -681,7 +681,9 @@ function ownerPanel(t, last) {
         { label: 'حذف شركة إنتاج', value: '__delco', description: 'حذف الشركة ومخزون مواردها وطلبات النقل المرتبطة بها' },
         { label: 'تصفير شامل للاعب', value: '__fullreset', description: 'حذف أموال اللاعب وهويته وعقاراته وشركاته وكل ممتلكاته' },
         { label: 'حذف شركة أسهم', value: '__delstock', description: 'حذف شركة من سوق الأسهم وإزالة أسهمها من المحافظ' },
-        ...cos.slice(0, 16).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
+        { label: 'إعطاء مخدرات', value: '__givedrug', description: 'تعطي لاعب كمية مخدرات بالآيدي' },
+        { label: 'إعطاء هوية', value: '__giveid', description: 'تصدر هوية مقبولة لأي شخص بالآيدي ومعلوماته' },
+        ...cos.slice(0, 13).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
   return { embeds: [e], components: [row] };
 }
 
@@ -703,6 +705,18 @@ async function handleOwnerPick(i) {
   if (i.values[0] === '__fullreset') {
     return i.showModal(new ModalBuilder().setCustomId('own_fullreset').setTitle('تصفير شامل للاعب').addComponents(
       new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('search').setLabel('هوية أو آيبان أو آيدي ديسكورد').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(80).setPlaceholder('اسم الهوية أو رقمها أو الآيبان أو آيدي ديسكورد')),
+    ));
+  }
+  if (i.values[0] === '__givedrug') {
+    const drugs = require('./crime').DRUGS;
+    return i.reply({ embeds: [tcard(['# __Give Drugs__', '## __إعطاء مخدرات__', LINE, 'اختر نوع المخدر، بعدها تكتب آيدي الشخص والكمية.'].join('\n'))], ephemeral: true, components: [
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('own_givedrugpick').setPlaceholder('اختر المخدر')
+        .addOptions(drugs.slice(0, 25).map(d => ({ label: d.name, value: d.id })))),
+    ] });
+  }
+  if (i.values[0] === '__giveid') {
+    return i.showModal(new ModalBuilder().setCustomId('own_giveid').setTitle('إعطاء هوية').addComponents(
+      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('user').setLabel('آيدي الشخص (ديسكورد)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40).setPlaceholder('مثال: 123456789012345678')),
     ));
   }
   if (i.values[0] === '__delstock') {
@@ -1450,6 +1464,51 @@ async function notifyFounderBuy(r) {
 }
 
 // رسالة مزخرفة بالخاص: بدون أي إشارة للمرسل، العنوان فوق والنص تحته (صامتة: بدون لوق)
+// السيرفر اللي فيه الشخص (يفضّل اللي له فيه سجلات، وإلا اللي هو عضو فيه)
+async function ownerGuildFor(uid) {
+  const guilds = [...clientRef.guilds.cache.values()];
+  const db = load();
+  for (const gl of guilds) {
+    const kk = `${gl.id}:${uid}`;
+    if (db.ids?.[kk] || db.chars?.[kk] || db.crime?.users?.[kk]) return gl;
+  }
+  for (const gl of guilds) if (await gl.members.fetch(uid).catch(() => null)) return gl;
+  return null;
+}
+const ownerUid = raw => (normDigits(String(raw || '')).match(/\d{15,22}/) || [])[0];
+
+async function handleOwnerGiveDrugPick(i) { // اختيار المخدر -> مودل الآيدي والكمية
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const drug = require('./crime').DRUGS.find(d => d.id === i.values[0]);
+  if (!drug) return i.reply({ content: 'مخدر غير معروف.' });
+  return i.showModal(new ModalBuilder().setCustomId(`own_givedrugq:${drug.id}`).setTitle(`إعطاء ${drug.name}`.slice(0, 45)).addComponents(
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('user').setLabel('آيدي الشخص (ديسكورد)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40).setPlaceholder('مثال: 123456789012345678')),
+    new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('qty').setLabel('الكمية (كيلو)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(15)),
+  ));
+}
+async function handleOwnerGiveDrug(i) { // تنفيذ الإعطاء
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const uid = ownerUid(i.fields.getTextInputValue('user'));
+  if (!uid) return i.reply({ content: 'اكتب ايدي ديسكورد صحيح (أرقام).' });
+  const gl = await ownerGuildFor(uid);
+  if (!gl) return i.reply({ content: 'ما لقيت الشخص بأي سيرفر فيه البوت (لازم يكون عضو).' });
+  const res = await require('./crime').ownerGiveDrug(clientRef, gl.id, uid, i.customId.split(':')[1], i.fields.getTextInputValue('qty'));
+  if (res.error) return i.reply({ embeds: [errEmbed(res.error)] });
+  return i.reply({ embeds: [tcard(['# __Give Drugs__', '## __تم الإعطاء__', LINE,
+    `أعطيت <@${uid}> (\`${uid}\`) **${fmt(res.qty)} كيلو ${res.drug.name}**.`, `> مخزونه الحين: **${fmt(res.total)}** كيلو`,
+    res.notified ? '' : '> (تعذر إشعاره: خاصه مقفول، لكن المخدرات انضافت)', LINE].filter(Boolean).join('\n'))] });
+}
+async function handleOwnerGiveId(i) { // مودل الآيدي -> أسئلة الهوية بالخاص (الاسم، الميلاد، المكان، الفصيلة، الصورة)
+  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
+  const uid = ownerUid(i.fields.getTextInputValue('user'));
+  if (!uid) return i.reply({ content: 'اكتب ايدي ديسكورد صحيح (أرقام).' });
+  const gl = await ownerGuildFor(uid);
+  if (!gl) return i.reply({ content: 'ما لقيت الشخص بأي سيرفر فيه البوت (لازم يكون عضو).' });
+  const res = await require('./identity').startOwnerIssue(clientRef, gl, i.user, uid);
+  if (res.error) return i.reply({ embeds: [errEmbed(res.error)] });
+  return i.reply({ content: `تمام، جاوب على أسئلة هوية <@${uid}> تحت.` });
+}
+
 async function handleOwnerDm(i) {
   if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
   const raw = i.fields.getTextInputValue('user').trim();
@@ -1709,6 +1768,9 @@ async function handle(i) {
   if (i.isButton() && (i.customId.startsWith('own_delcok:') || i.customId === 'own_delcno')) { await handleOwnerDeleteCompanyButton(i); return true; }
   if (i.isModalSubmit() && i.customId.startsWith('own_set:')) { await handleOwnerSet(i); return true; }
   if (i.isModalSubmit() && i.customId === 'own_dm') { await handleOwnerDm(i); return true; }
+  if (i.isStringSelectMenu() && i.customId === 'own_givedrugpick') { await handleOwnerGiveDrugPick(i); return true; }
+  if (i.isModalSubmit() && i.customId.startsWith('own_givedrugq:')) { await handleOwnerGiveDrug(i); return true; }
+  if (i.isModalSubmit() && i.customId === 'own_giveid') { await handleOwnerGiveId(i); return true; }
   if (i.isButton() && (i.customId === 'own_taxok' || i.customId === 'own_taxno')) { await handleOwnerTaxButton(i); return true; }
   if (i.isModalSubmit() && i.customId === 'own_claw') { await handleOwnerClaw(i); return true; }
   if (i.isButton() && (i.customId.startsWith('own_clawok:') || i.customId.startsWith('own_clawno:'))) { await handleOwnerClawButton(i); return true; }
