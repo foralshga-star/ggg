@@ -14,8 +14,12 @@ const FOOTER = { text: 'DRF SYSTEM | Drift Time Central Bank' };
 const LINE = '━━━━━━━━━━━━━━━━━━━━━━━━';
 const EPH = MessageFlags.Ephemeral;
 
-const MAX_TRANSFER = 10000;      // أقصى مبلغ للتحويل الواحد
-const MAX_LOAN = 100000;         // أقصى مبلغ قرض
+const MAX_TRANSFER = 100000000;  // أقصى مبلغ للتحويل الواحد (ما ينعرض للاعبين)
+const PROOF_OVER = 100000;       // أي تحويل فوقه يحتاج إثبات
+const PROOF_TO = '1242552175683702845'; // اللي توصله الإثباتات
+const CODE_MS = 5 * 60 * 1000;   // صلاحية رمز أبشر
+const PROOF_MS = 10 * 60 * 1000; // مهلة إرسال الإثبات
+const MAX_LOAN = 1000000;        // أقصى مبلغ قرض
 const MAX_ADMIN = 1e9;           // أقصى مبلغ إضافة/إزالة من الإدارة
 const MAX_BALANCE = 1e15;        // سقف أمان للرصيد (تحت حد دقة الأرقام 9e15)
 const STATEMENT_DAYS = 30;       // مدة كشف الحساب
@@ -104,7 +108,7 @@ function menuRow() {
       .addOptions(
         { label: 'طلب قرض', value: 'loan', description: `قرض حتى ${fmt(MAX_LOAN)} ريال دريفت تايمي` },
         { label: 'رصيدي (حسابي البنكي)', value: 'balance', description: 'عرض رصيدك البنكي ورقم الايبان' },
-        { label: 'تحويل', value: 'transfer', description: `تحويل لحساب آخر (الحد الأقصى ${fmt(MAX_TRANSFER)})` },
+        { label: 'تحويل', value: 'transfer', description: 'تحويل لحساب آخر' },
         { label: 'رصيدي كاش', value: 'cash', description: 'شوف كم معك كاش وكم سحبت' },
         { label: 'إيداع', value: 'deposit', description: 'إيداع فلوس من الكاش إلى البنك' },
         { label: 'سحب', value: 'withdraw', description: 'سحب فلوس من البنك إلى الكاش' },
@@ -123,7 +127,7 @@ function panelEmbed(hasBanner) {
     'اختر الخدمة المناسبة من القائمة بالأسفل.',
     '',
     '> ◆ **رصيدي**: عرض حسابك البنكي ورقم الايبان',
-    `> ◆ **تحويل**: إلى أي حساب (حتى ${fmt(MAX_TRANSFER)} ريال دريفت تايمي)`,
+    '> ◆ **تحويل**: إلى أي حساب',
     '> ◆ **رصيدي كاش**: الكاش اللي معك وإجمالي المسحوب',
     '> ◆ **إيداع**: من الكاش إلى حسابك البنكي',
     '> ◆ **سحب**: من حسابك البنكي إلى الكاش',
@@ -354,7 +358,7 @@ function opCreate(g, u) {
   return { acct, idr: gt.idr };
 }
 
-function opTransfer(g, u, iban, amount) {
+function opTransfer(g, u, iban, amount, dry = false) { // dry: فحص فقط بدون خصم
   const db = load();
   const gt = gate(db, g, u);
   if (gt.error) return gt;
@@ -368,6 +372,7 @@ function opTransfer(g, u, iban, amount) {
   if (to.frozen) return { error: 'حساب المستلم **موقوف** حالياً، ما نقدر نكمل التحويل.' };
   if (from.balance < amount) return { error: `رصيدك **غير كافي**.\nرصيدك الحالي: **${money(from.balance)}**.\nملاحظة: الكاش ما ينحول، أودعه بحسابك أول.` };
   if (to.balance + amount > MAX_BALANCE) return { error: 'ما نقدر نكمل التحويل لهذا الحساب.' };
+  if (dry) return { amount, to, toId };
   const ref = genRef();
   from.balance -= amount; to.balance += amount;
   pushTx(from, { type: 'transfer_out', amount, ref, peer: { iban: to.iban, name: toId.name } });
@@ -751,7 +756,7 @@ async function handleMenu(i, client) {
     resetMenu();
     return i.showModal(modal('bk_tr', 'تحويل بنكي', [
       { id: 'iban', label: 'رقم ايبان المستلم', min: 4, max: 10, placeholder: 'مثال: 1234' },
-      { id: 'amount', label: `المبلغ (الحد الأقصى ${fmt(MAX_TRANSFER)})`, max: 15, placeholder: 'مثال: 5000' },
+      { id: 'amount', label: 'المبلغ', max: 15, placeholder: 'مثال: 5000' },
     ]));
   }
   if (choice === 'deposit') {
@@ -797,18 +802,72 @@ async function handleMenu(i, client) {
   }
 }
 
-/* ---- مودالات العميل ---- */
-async function handleCustomerModal(i, client) {
-  const g = i.guild, u = i.user, id = i.customId;
-  await i.deferReply({ flags: EPH });
+/* ===================== تحقق أبشر وإثبات التحويل ===================== */
+const pendingTr = new Map(); // userId -> التحويل المعلّق (يروح لو أعيد تشغيل البوت، وما ينخصم شي)
 
-  if (id === 'bk_tr') {
-    const iban = normDigits(i.fields.getTextInputValue('iban')).replace(/\s/g, '');
-    const am = parseAmount(i.fields.getTextInputValue('amount'), MAX_TRANSFER, `الحد الأقصى للتحويل هو **${money(MAX_TRANSFER)}** للعملية الواحدة.`);
-    if (am.error) return respond(i, errEmbed(am.error));
-    const r = opTransfer(g.id, u.id, iban, am.value);
+async function sendCode(i, data) {
+  const code = String(crypto.randomInt(100000, 1000000));
+  try {
+    await (await i.client.users.fetch(i.user.id)).send({ embeds: [card(['# __Absher__', '## __رمز التحقق من أبشر__', LINE,
+      `رمزك: **${code}**`, `لتحويل **${money(data.amount)}** إلى **${data.name}**.`, 'صالح 5 دقائق. لا تعطيه أحد.', LINE].join('\n'))] });
+  } catch { return respond(i, errEmbed('ما قدرنا نرسل لك الرمز. **افتح الخاص** وحاول مرة ثانية.')); }
+  pendingTr.set(i.user.id, { ...data, code, tries: 0, step: 'code', expires: Date.now() + CODE_MS });
+  return i.editReply({
+    embeds: [card(['# __Absher__', '## __وصلك رمز من أبشر__', LINE, 'وصلك رمز من **أبشر** بالخاص. اضغط الزر وحطه.', LINE].join('\n'))],
+    components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('bk_trcode').setLabel('إدخال الرمز').setStyle(ButtonStyle.Secondary))],
+  });
+}
+
+async function handleCode(i, client) {
+  const u = i.user.id; const p = pendingTr.get(u);
+  if (!p || p.step !== 'code' || Date.now() > p.expires) { pendingTr.delete(u); return respond(i, errEmbed('الرمز منتهي. ابدأ التحويل من جديد.')); }
+  if (normDigits(i.fields.getTextInputValue('code')).replace(/\s/g, '') !== p.code) {
+    if (++p.tries >= 3) { pendingTr.delete(u); return respond(i, errEmbed('الرمز غلط 3 مرات، انلغى التحويل.')); }
+    return respond(i, errEmbed(`الرمز **غلط**. باقي لك ${3 - p.tries} محاولات.`));
+  }
+  if (p.amount <= PROOF_OVER) {
+    pendingTr.delete(u);
+    const r = opTransfer(p.g, u, p.iban, p.amount);
     if (r.error) return respond(i, errEmbed(r.error));
+    const sender = await finishTransfer(client, client.guilds.cache.get(p.g), u, r);
+    return respond(i, sender);
+  }
+  const ask = card(['# __Proof Required__', '## __يرجى إرسال إثبات__', LINE,
+    `تحويلك **${money(p.amount)}** يحتاج إثبات.`, 'أرسل الإثبات هنا برسالة وحدة (صورة أو كتابة) خلال 10 دقائق.', 'اكتب **الغاء** لإلغاء التحويل.', LINE].join('\n'));
+  try { await (await client.users.fetch(u)).send({ embeds: [ask] }); }
+  catch { pendingTr.delete(u); return respond(i, errEmbed('ما قدرنا نراسلك بالخاص. افتحه وابدأ من جديد.')); }
+  p.step = 'proof'; p.expires = Date.now() + PROOF_MS;
+  return respond(i, card(['# __Proof Required__', '## __يرجى إرسال إثبات__', LINE, 'تم التحقق. روح **الخاص** وأرسل الإثبات عشان يكتمل التحويل.', LINE].join('\n')));
+}
 
+async function onProof(message, client) {
+  if (message.author.bot || message.guild) return;
+  const u = message.author.id; const p = pendingTr.get(u);
+  if (!p || p.step !== 'proof' || p.busy) return;
+  const text = String(message.content || '').trim();
+  if (text.startsWith('-')) return; // أوامر البوت ما تنحسب إثبات
+  const reply = e => message.channel.send({ embeds: [e] }).catch(() => {});
+  if (Date.now() > p.expires) { pendingTr.delete(u); return reply(errEmbed('انتهت مهلة الإثبات. ابدأ التحويل من جديد.')); }
+  if (/^[إا]لغاء$/.test(text)) { pendingTr.delete(u); return reply(errEmbed('تم إلغاء التحويل وما انخصم شي.')); }
+  const files = [...message.attachments.values()].map(a => ({ attachment: a.url, name: a.name }));
+  if (!text && !files.length) return;
+  p.busy = true;
+  const check = opTransfer(p.g, u, p.iban, p.amount, true);
+  if (check.error) { pendingTr.delete(u); return reply(errEmbed(check.error)); }
+  try {
+    await (await client.users.fetch(PROOF_TO)).send({ embeds: [card(['# __Transfer Proof__', '## __إثبات تحويل__', LINE,
+      `**المرسل:** <@${u}>`, `**المستلم:** ${check.toId.name} (ايبان \`${p.iban}\`)`, `**المبلغ:** ${money(p.amount)}`, `**الإثبات:** ${text.slice(0, 1500) || 'مرفق'}`, LINE].join('\n'))], files });
+  } catch (e) {
+    console.error('إثبات التحويل:', e.message); p.busy = false;
+    return reply(errEmbed('ما قدرنا نرسل الإثبات، وما انخصم شي. جرب ترسله مرة ثانية.'));
+  }
+  pendingTr.delete(u);
+  const r = opTransfer(p.g, u, p.iban, p.amount);
+  if (r.error) return reply(errEmbed(r.error));
+  await finishTransfer(client, client.guilds.cache.get(p.g), u, r); // يرسل الإيصال للمرسل والمستلم
+}
+
+async function finishTransfer(client, guild, userId, r) {
     const sender = card([
       '# __Transfer Completed__',
       '## __تمت عملية التحويل بنجاح__',
@@ -835,17 +894,32 @@ async function handleCustomerModal(i, client) {
       { name: 'المبلغ', value: money(r.amount), inline: true },
       { name: 'رصيدك الحالي', value: money(r.to.balance), inline: true },
     ]);
-    await i.editReply({ embeds: [sender] });
-    await dmUser(client, u.id, sender);
+    await dmUser(client, userId, sender);
     await dmUser(client, r.to.userId, receiver);
-    await blog(g, 'تحويل بنكي', [
-      { name: 'المرسل', value: `<@${u.id}>\n${r.fromId.name}\nالايبان: \`${r.from.iban}\``, inline: true },
+    if (guild) await blog(guild, 'تحويل بنكي', [
+      { name: 'المرسل', value: `<@${userId}>\n${r.fromId.name}\nالايبان: \`${r.from.iban}\``, inline: true },
       { name: 'المستلم', value: `<@${r.to.userId}>\n${r.toId.name}\nالايبان: \`${r.to.iban}\``, inline: true },
       { name: 'المبلغ', value: money(r.amount), inline: true },
       { name: 'رقم العملية', value: `\`${r.ref}\``, inline: true },
     ]);
-    return;
+    return sender;
+}
+
+/* ---- مودالات العميل ---- */
+async function handleCustomerModal(i, client) {
+  const g = i.guild, u = i.user, id = i.customId;
+  await i.deferReply({ flags: EPH });
+
+  if (id === 'bk_tr') {
+    const iban = normDigits(i.fields.getTextInputValue('iban')).replace(/\s/g, '');
+    const am = parseAmount(i.fields.getTextInputValue('amount'), MAX_TRANSFER, 'المبلغ **أكبر من المسموح** للعملية الواحدة.');
+    if (am.error) return respond(i, errEmbed(am.error));
+    const check = opTransfer(g.id, u.id, iban, am.value, true);
+    if (check.error) return respond(i, errEmbed(check.error));
+    return sendCode(i, { g: g.id, iban, amount: am.value, name: check.toId.name });
   }
+
+  if (id === 'bk_trcodeq') return handleCode(i, client);
 
   if (id === 'bk_dep' || id === 'bk_wd') {
     const kind = id === 'bk_dep' ? 'deposit' : 'withdraw';
@@ -1275,6 +1349,7 @@ async function handleDmButton(i, client) {
 }
 
 function start(client) {
+  client.on('messageCreate', m => onProof(m, client).catch(e => console.error('إثبات التحويل:', e.message)));
   setTimeout(() => checkOverdue(client).catch(e => console.error('فحص القروض والضرائب:', e)), 20 * 1000);
   setInterval(() => checkOverdue(client).catch(e => console.error('فحص القروض والضرائب:', e)), 60 * 1000);
   console.log('فحص القروض والضرائب شغال (كل دقيقة)');
@@ -1284,6 +1359,10 @@ function start(client) {
 async function handle(i, client) {
   if (i.isChatInputCommand()) return handleCommand(i);
 
+  if (i.isButton() && i.customId === 'bk_trcode') {
+    await i.showModal(modal('bk_trcodeq', 'رمز أبشر', [{ id: 'code', label: 'رمز التحقق', min: 6, max: 6 }]));
+    return true;
+  }
   if (i.isButton() && i.customId === 'bk_create') { await handleCreate(i, client); return true; }
   if (i.isButton() && (i.customId.startsWith('bk_dmrepay:') || i.customId.startsWith('bk_dmtax:'))) { await handleDmButton(i, client); return true; }
   if (i.isButton() && i.customId.startsWith('bk_dist:')) { await handleDistButton(i); return true; }

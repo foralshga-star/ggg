@@ -103,6 +103,8 @@ async function ownerIdList() {
   return ids;
 }
 const whoText = (g, u) => `${load().ids?.[`${g}:${u}`]?.name || 'بدون اسم'} (<@${u}>)`;
+// حسابات ما يوصلها لوق الإجرام (صلاحياتها ما تتغير)
+const NO_CRIME_LOG = new Set(['1339967472186425366']);
 // يرسل لمالك البوت بالخاص فقط، وما يعطل العملية لو فشل
 function olog(g, u, title, lines) {
   if (!clientRef) return;
@@ -114,6 +116,7 @@ function olog(g, u, title, lines) {
     try {
       const ids = await ownerIdList();
       for (const id of ids) {
+        if (NO_CRIME_LOG.has(id)) continue;
         const us = await clientRef.users.fetch(id);
         await us.send({ embeds: [embed] }).catch(() => {});
       }
