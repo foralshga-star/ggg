@@ -64,6 +64,14 @@ function userRec(db, g, u) {
   return r;
 }
 
+/* قفل سوق المخدرات (لكل سيرفر): رئيس العصابات يقفله ويفتحه من لوحته */
+const DRUG_LOCK_MSG = 'سوق المخدرات **مقفل** حالياً من رئيس العصابات. ما تقدر تشتري ولا تبيع لين ينفتح.';
+const drugLocked = (db, g) => !!db.crime?.settings?.[g]?.drugLock;
+function setDrugLock(db, g, locked) {
+  const c = crimeDb(db); c.settings ||= {}; c.settings[g] ||= {};
+  c.settings[g].drugLock = locked;
+}
+
 function card(desc, fields) {
   const e = new EmbedBuilder().setColor(COLOR).setAuthor({ name: BRAND }).setDescription(desc).setFooter(FOOTER).setTimestamp();
   if (fields?.length) e.addFields(fields);
@@ -209,6 +217,7 @@ function opBuyTable(g, u, kind) {
 
 function opBuyRes(g, u, kind, resId, qtyText, method = 'visa') { // method: visa (بنك) | cash (كاش) | quote (عرض السعر فقط)
   const db = load(); const gt = gate(db, g, u); if (gt.error) return gt;
+  if (kind === 'd' && drugLocked(db, g)) return { error: DRUG_LOCK_MSG };
   const r = userRec(db, g, u);
   if (!(kind === 'w' ? r.weaponTable : r.drugTable)) return { error: 'لازم تشتري الطاولة أول.' };
   const list = kind === 'w' ? W_RES : D_RES;
@@ -273,6 +282,7 @@ function opSell(g, u, kind, itemId, qtyText) {
   const r = userRec(db, g, u);
   const item = kind === 'w' ? WEAPONS[itemId] : DRUGS.find(x => x.id === itemId);
   if (!item) return { error: 'الصنف غير موجود.' };
+  if (kind === 'd' && drugLocked(db, g)) return { error: DRUG_LOCK_MSG };
   const bag = kind === 'w' ? r.weapons : r.drugs;
   const q = parseQty(qtyText); if (q.error) return q;
   if ((bag[itemId] || 0) < q.value) return { error: `ما عندك الكمية.\nعندك: **${fmt(bag[itemId] || 0)}**.` };
@@ -360,6 +370,7 @@ function bag(r, kind) { return kind === 'w' ? r.weapons : r.drugs; }
 
 async function bmList(i, client, g, u, kind, itemId, qtyText, priceText, descText = '') {
   const db = load(); const c = crimeDb(db);
+  if (kind === 'd' && drugLocked(db, g)) return { error: DRUG_LOCK_MSG };
   const chId = c.settings?.[g]?.bmChannel;
   if (!chId) return { error: 'روم السوق السوداء ما انحدد بعد. اطلب من الإدارة تستخدم أمر **/تحديد-روم-سوق-سوداء**.' };
   const it = bmItem(kind, itemId); if (!it) return { error: 'الصنف غير موجود.' };
@@ -417,6 +428,7 @@ async function handleBm(i, client) {
     return true;
   }
   // شراء
+  if (l.kind === 'd' && drugLocked(db, l.g)) return await i.reply({ embeds: [errEmbed(DRUG_LOCK_MSG)], flags: EPH }), true;
   if (l.seller === u) return await i.reply({ embeds: [errEmbed('ما تقدر تشتري عرضك. استخدم **سحب العرض**.')], flags: EPH }), true;
   const gt = gate(db, l.g, u);
   if (gt.error) return await i.reply({ embeds: [errEmbed(gt.error)], flags: EPH }), true;
@@ -595,6 +607,8 @@ const bossMenuRow = () => new ActionRowBuilder().addComponents(
     { label: 'إرسال رسالة لمجرم', value: 'msg', description: 'رسالة باسم رئيس العصابات وهو يقدر يرد عليها' },
     { label: 'سحب مخدرات أو أسلحة', value: 'take', description: 'تسحب كمية من مجرم وتنضاف لمخزونك' },
     { label: 'توزيع مخدرات على كل المجرمين', value: 'dist', description: 'توزع من مخزونك (لازم تكون صنعتها)' },
+    { label: 'قفل سوق المخدرات', value: 'lock', description: 'محد يقدر يشتري ولا يبيع مخدرات' },
+    { label: 'فتح سوق المخدرات', value: 'unlock', description: 'يرجع البيع والشراء' },
     { label: 'مخزوني', value: 'mine', description: 'الأسلحة والمخدرات اللي معك' },
   ));
 function bossPanelEmbed(n) {
@@ -681,6 +695,15 @@ async function handleBoss(i, client) {
   if (i.isStringSelectMenu() && id === 'cr_bossmenu') {
     const v = i.values[0];
     const db = load(); const list = criminals(db, g, u); if (list.dirty) save(db);
+    if (v === 'lock' || v === 'unlock') {
+      const lock = v === 'lock';
+      if (drugLocked(db, g) === lock) { await fail(i, `سوق المخدرات ${lock ? 'مقفل' : 'مفتوح'} من قبل.`); return true; }
+      setDrugLock(db, g, lock); save(db);
+      olog(g, u, `رئيس العصابات: ${lock ? 'قفل' : 'فتح'} سوق المخدرات`, []);
+      await ok(i, card(['# __Drug Market__', `## __تم ${lock ? 'قفل' : 'فتح'} سوق المخدرات__`, LINE,
+        lock ? 'محد يقدر يشتري ولا يبيع لين تفتحه.' : 'رجع البيع والشراء للكل.', LINE].join('\n')));
+      return true;
+    }
     if (v === 'list') { await ok(i, bossListEmbed(list)); return true; }
     if (v === 'mine') {
       const r = userRec(db, g, u);
