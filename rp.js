@@ -13,7 +13,7 @@ const EPH = MessageFlags.Ephemeral;
 const COLOR = 0x808080; // رصاصي
 const FOOTER = { text: 'DRF SYSTEM | Drift Time ER:LC' };
 const EVERYONE = { content: '@everyone', allowedMentions: { parse: ['everyone'] } };
-const API_URL = 'https://api.policeroleplay.community/v2/server?Players=true&Staff=true&JoinLogs=true';
+const API_URL = 'https://api.erlc.gg/v2/server?Players=true&Staff=true&JoinLogs=true';
 
 /* ===================== الأوامر ===================== */
 const mk = (name, desc) => new SlashCommandBuilder().setName(name).setDescription(desc)
@@ -115,7 +115,7 @@ function explainFailure(status, raw) {
   return `رد غير متوقع من الـ API (HTTP ${status}${Number.isFinite(code) ? `، كود ${code}` : ''})`;
 }
 
-const BASE = 'https://api.policeroleplay.community';
+const BASE = 'https://api.erlc.gg';
 // أخطاء ما ينفع معها نجرب مسار ثاني: مفتاح غلط، سيرفر مقفل، حد الطلبات
 const STOP_CODES = [2000, 2001, 2002, 2003, 2004, 3002, 4001];
 

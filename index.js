@@ -854,9 +854,13 @@ async function failSafe(interaction, content) {
   } catch { /* انتهت مهلة التفاعل */ }
 }
 
+// أزرار وقوائم الخاص اللي يستقبلها awaitMessageComponent بنفسه: المعالج العام ما يرد عليها
+const DM_COLLECTED = new Set(['id_blood', 'id_ownerblood', 'pledge', 'act_rb_yes', 'act_rb_no']);
+
 client.on('interactionCreate', async interaction => {
   const interactionLabel = interaction.commandName || interaction.customId || `type:${interaction.type}`;
   console.log(`[تفاعل وارد] ${interactionLabel} | ${interaction.user?.tag || interaction.user?.id || 'unknown'}`);
+  if (!interaction.guild && DM_COLLECTED.has(interaction.customId)) return;
   // شبكة أمان لمهلة Discord (3 ثوانٍ): إذا كان أحد الأنظمة ما زال يعالج التفاعل
   // بعد 2.2 ثانية، نؤكد استلامه تلقائياً قبل انتهاء المهلة.
   // نكيّف reply/update بعد التأجيل حتى تكمل الأنظمة القديمة عملها دون Unknown interaction.
