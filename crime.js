@@ -610,6 +610,7 @@ const bossMenuRow = () => new ActionRowBuilder().addComponents(
     { label: 'عرض المجرمين', value: 'list', description: 'كل من عنده مصنع مخدرات أو طاولة تصنيع (بدون أسماء)' },
     { label: 'إرسال رسالة لمجرم', value: 'msg', description: 'رسالة باسم رئيس العصابات وهو يقدر يرد عليها' },
     { label: 'سحب مخدرات أو أسلحة', value: 'take', description: 'تسحب كمية من مجرم وتنضاف لمخزونك' },
+    { label: 'سحب مواد', value: 'takeres', description: 'تسحب مواد تصنيع من مجرم وتنضاف لك' },
     { label: 'توزيع مخدرات على كل المجرمين', value: 'dist', description: 'توزع من مخزونك (لازم تكون صنعتها)' },
     { label: 'قفل سوق المخدرات', value: 'lock', description: 'محد يقدر يشتري ولا يبيع مخدرات' },
     { label: 'فتح سوق المخدرات', value: 'unlock', description: 'يرجع البيع والشراء' },
@@ -693,7 +694,7 @@ async function handleBoss(i, client) {
   if (i.isButton() && id.startsWith('cr_bosspg:')) {
     const [, action, page] = id.split(':');
     const db = load(); const list = criminals(db, g, u); if (list.dirty) save(db);
-    await i.update(bossPicker(list, action, page, action === 'msg' ? 'إرسال رسالة' : 'سحب من مجرم')); return true;
+    await i.update(bossPicker(list, action, page, action === 'msg' ? 'إرسال رسالة' : action === 'take' ? 'سحب من مجرم' : 'سحب مواد')); return true;
   }
 
   if (i.isStringSelectMenu() && id === 'cr_bossmenu') {
@@ -713,9 +714,9 @@ async function handleBoss(i, client) {
       const r = userRec(db, g, u);
       await ok(i, card(['# __My Stock__', '## __مخزونك__', LINE, ...holdingsLines(db, g, u).slice(0, 4), LINE].join('\n'))); return true;
     }
-    if (v === 'msg' || v === 'take') {
+    if (v === 'msg' || v === 'take' || v === 'takeres') {
       if (!list.length) { await fail(i, 'ما فيه مجرمين حالياً.'); return true; }
-      await i.reply({ ...bossPicker(list, v, 0, v === 'msg' ? 'إرسال رسالة' : 'سحب من مجرم'), flags: EPH }); return true;
+      await i.reply({ ...bossPicker(list, v, 0, v === 'msg' ? 'إرسال رسالة' : v === 'take' ? 'سحب من مجرم' : 'سحب مواد'), flags: EPH }); return true;
     }
     if (v === 'dist') {
       if (!list.length) { await fail(i, 'ما فيه مجرمين حالياً.'); return true; }
@@ -735,7 +736,10 @@ async function handleBoss(i, client) {
     if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
     if (action === 'msg') { await i.showModal(bossMsgModal(t.alias)); return true; }
     // سحب: نختار الصنف (ونبين كم عنده)
-    const opts = [
+    const opts = action === 'takeres' ? [
+      ...D_RES.map(x => ({ label: x.name, value: `dr:${x.id}`, description: `مواد مخدرات | عنده: ${fmt(t.r.dRes[x.id] || 0)}` })),
+      ...W_RES.map(x => ({ label: x.name, value: `wr:${x.id}`, description: `مواد أسلحة | عنده: ${fmt(t.r.wRes[x.id] || 0)}` })),
+    ] : [
       ...DRUGS.map(d => ({ label: d.name, value: `d:${d.id}`, description: `مخدرات | عنده: ${fmt(t.r.drugs[d.id] || 0)} كيلو` })),
       ...Object.values(WEAPONS).map(w => ({ label: w.name, value: `w:${w.id}`, description: `أسلحة | عنده: ${fmt(t.r.weapons[w.id] || 0)} قطعة` })),
     ];
@@ -773,18 +777,20 @@ async function handleBoss(i, client) {
   if (i.isModalSubmit() && id.startsWith('cr_bosstakeq:')) {
     const [, alias, kind, itemId] = id.split(':');
     const q = parseQty(i.fields.getTextInputValue('qty')); if (q.error) { await fail(i, q.error); return true; }
-    const item = kind === 'w' ? WEAPONS[itemId] : DRUGS.find(d => d.id === itemId);
+    const bags = { w: ['weapons', WEAPONS[itemId], 'أسلحتك'], d: ['drugs', DRUGS.find(d => d.id === itemId), 'مخدراتك'],
+      wr: ['wRes', W_RES.find(x => x.id === itemId), 'موادك'], dr: ['dRes', D_RES.find(x => x.id === itemId), 'موادك'] };
+    const [bagKey, item, yours] = bags[kind] || [];
     if (!item) { await fail(i, 'صنف غير معروف.'); return true; }
     const db = load(); const t = findAlias(db, g, alias, u);
     if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
-    const unit = bmUnit(kind); const src = kind === 'w' ? t.r.weapons : t.r.drugs; const have = src[item.id] || 0;
+    const unit = bagKey.endsWith('Res') ? 'وحدة' : bmUnit(kind); const src = t.r[bagKey]; const have = src[item.id] || 0;
     if (have < q.value) { await fail(i, `**مجهول ${t.alias}** ما عنده كمية كافية.\nعنده: **${fmt(have)}** ${unit} من ${item.name}.`); return true; }
     src[item.id] = have - q.value; if (!src[item.id]) delete src[item.id];
-    const br = userRec(db, g, u); const dst = kind === 'w' ? br.weapons : br.drugs;
+    const br = userRec(db, g, u); const dst = br[bagKey];
     dst[item.id] = (dst[item.id] || 0) + q.value;
     save(db);
     const left = src[item.id] || 0;
-    const notified = await dmSafe(client, t.userId, { embeds: [card(['# __Gang Boss__', `## __تم سحب ${kind === 'w' ? 'أسلحتك' : 'مخدراتك'}__`, LINE,
+    const notified = await dmSafe(client, t.userId, { embeds: [card(['# __Gang Boss__', `## __تم سحب ${yours}__`, LINE,
       `تم سحب **${fmt(q.value)} ${unit} ${item.name}** من مخزونك من قبل **رئيس العصابات**.`, `> المتبقي عندك: **${fmt(left)}** ${unit}`, LINE].join('\n'))] });
     olog(g, u, 'رئيس العصابات: سحب من مجرم', [`**من:** ${whoText(g, t.userId)} (مجهول ${t.alias})`, `**الصنف:** ${item.name}`, `**الكمية:** ${fmt(q.value)} ${unit}`]);
     await ok(i, card(['# __Withdrawn__', '## __تم السحب__', LINE, `سحبت **${fmt(q.value)} ${unit} ${item.name}** من **مجهول ${t.alias}** وانضافت لمخزونك.`,
