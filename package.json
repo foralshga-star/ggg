@@ -1,18 +1,20 @@
 {
-  "name": "drf-system-bot",
+  "name": "@workspace/kizer-support-bot",
   "version": "1.0.0",
-  "description": "DRF SYSTEM - Drift Time character system",
-  "main": "index.js",
+  "private": true,
+  "type": "module",
+  "description": "Arabic Discord ticket and application bot for Kizer",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
-    "start": "node index.js"
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "commands": "node --env-file-if-exists=.env src/deploy-commands.js",
+    "check": "node --check src/index.js && node --check src/commands.js && node --check src/tickets.js && node --check src/applications.js && node --check src/transcripts.js && node --check src/store.js && node --check src/utils.js && node --check src/logs.js && node --check src/deploy-commands.js",
+    "test": "node --test"
   },
   "dependencies": {
-    "discord.js": "^14.16.3",
-    "dotenv": "^16.4.5",
-    "@resvg/resvg-js": "^2.6.2",
-    "sharp": "^0.33.5"
-  },
-  "engines": {
-    "node": ">=18"
+    "@napi-rs/canvas": "^1.2.1",
+    "discord.js": "^14.28.1"
   }
 }
