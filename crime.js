@@ -610,7 +610,6 @@ const bossMenuRow = () => new ActionRowBuilder().addComponents(
     { label: 'عرض المجرمين', value: 'list', description: 'كل من عنده مصنع مخدرات أو طاولة تصنيع (بدون أسماء)' },
     { label: 'إرسال رسالة لمجرم', value: 'msg', description: 'رسالة باسم رئيس العصابات وهو يقدر يرد عليها' },
     { label: 'سحب مخدرات أو أسلحة', value: 'take', description: 'تسحب كمية من مجرم وتنضاف لمخزونك' },
-    { label: 'سحب مواد', value: 'takeres', description: 'تسحب مواد تصنيع من مجرم وتنضاف لك' },
     { label: 'توزيع مخدرات على كل المجرمين', value: 'dist', description: 'توزع من مخزونك (لازم تكون صنعتها)' },
     { label: 'قفل سوق المخدرات', value: 'lock', description: 'محد يقدر يشتري ولا يبيع مخدرات' },
     { label: 'فتح سوق المخدرات', value: 'unlock', description: 'يرجع البيع والشراء' },
@@ -694,7 +693,7 @@ async function handleBoss(i, client) {
   if (i.isButton() && id.startsWith('cr_bosspg:')) {
     const [, action, page] = id.split(':');
     const db = load(); const list = criminals(db, g, u); if (list.dirty) save(db);
-    await i.update(bossPicker(list, action, page, action === 'msg' ? 'إرسال رسالة' : action === 'take' ? 'سحب من مجرم' : 'سحب مواد')); return true;
+    await i.update(bossPicker(list, action, page, action === 'msg' ? 'إرسال رسالة' : 'سحب من مجرم')); return true;
   }
 
   if (i.isStringSelectMenu() && id === 'cr_bossmenu') {
@@ -714,9 +713,9 @@ async function handleBoss(i, client) {
       const r = userRec(db, g, u);
       await ok(i, card(['# __My Stock__', '## __مخزونك__', LINE, ...holdingsLines(db, g, u).slice(0, 4), LINE].join('\n'))); return true;
     }
-    if (v === 'msg' || v === 'take' || v === 'takeres') {
+    if (v === 'msg' || v === 'take') {
       if (!list.length) { await fail(i, 'ما فيه مجرمين حالياً.'); return true; }
-      await i.reply({ ...bossPicker(list, v, 0, v === 'msg' ? 'إرسال رسالة' : v === 'take' ? 'سحب من مجرم' : 'سحب مواد'), flags: EPH }); return true;
+      await i.reply({ ...bossPicker(list, v, 0, v === 'msg' ? 'إرسال رسالة' : 'سحب من مجرم'), flags: EPH }); return true;
     }
     if (v === 'dist') {
       if (!list.length) { await fail(i, 'ما فيه مجرمين حالياً.'); return true; }
@@ -736,10 +735,7 @@ async function handleBoss(i, client) {
     if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
     if (action === 'msg') { await i.showModal(bossMsgModal(t.alias)); return true; }
     // سحب: نختار الصنف (ونبين كم عنده)
-    const opts = action === 'takeres' ? [
-      ...D_RES.map(x => ({ label: x.name, value: `dr:${x.id}`, description: `مواد مخدرات | عنده: ${fmt(t.r.dRes[x.id] || 0)}` })),
-      ...W_RES.map(x => ({ label: x.name, value: `wr:${x.id}`, description: `مواد أسلحة | عنده: ${fmt(t.r.wRes[x.id] || 0)}` })),
-    ] : [
+    const opts = [
       ...DRUGS.map(d => ({ label: d.name, value: `d:${d.id}`, description: `مخدرات | عنده: ${fmt(t.r.drugs[d.id] || 0)} كيلو` })),
       ...Object.values(WEAPONS).map(w => ({ label: w.name, value: `w:${w.id}`, description: `أسلحة | عنده: ${fmt(t.r.weapons[w.id] || 0)} قطعة` })),
     ];
@@ -777,20 +773,18 @@ async function handleBoss(i, client) {
   if (i.isModalSubmit() && id.startsWith('cr_bosstakeq:')) {
     const [, alias, kind, itemId] = id.split(':');
     const q = parseQty(i.fields.getTextInputValue('qty')); if (q.error) { await fail(i, q.error); return true; }
-    const bags = { w: ['weapons', WEAPONS[itemId], 'أسلحتك'], d: ['drugs', DRUGS.find(d => d.id === itemId), 'مخدراتك'],
-      wr: ['wRes', W_RES.find(x => x.id === itemId), 'موادك'], dr: ['dRes', D_RES.find(x => x.id === itemId), 'موادك'] };
-    const [bagKey, item, yours] = bags[kind] || [];
+    const item = kind === 'w' ? WEAPONS[itemId] : DRUGS.find(d => d.id === itemId);
     if (!item) { await fail(i, 'صنف غير معروف.'); return true; }
     const db = load(); const t = findAlias(db, g, alias, u);
     if (!t) { await fail(i, 'هذا المجرم ما عاد عنده طاولة تصنيع.'); return true; }
-    const unit = bagKey.endsWith('Res') ? 'وحدة' : bmUnit(kind); const src = t.r[bagKey]; const have = src[item.id] || 0;
+    const unit = bmUnit(kind); const src = kind === 'w' ? t.r.weapons : t.r.drugs; const have = src[item.id] || 0;
     if (have < q.value) { await fail(i, `**مجهول ${t.alias}** ما عنده كمية كافية.\nعنده: **${fmt(have)}** ${unit} من ${item.name}.`); return true; }
     src[item.id] = have - q.value; if (!src[item.id]) delete src[item.id];
-    const br = userRec(db, g, u); const dst = br[bagKey];
+    const br = userRec(db, g, u); const dst = kind === 'w' ? br.weapons : br.drugs;
     dst[item.id] = (dst[item.id] || 0) + q.value;
     save(db);
     const left = src[item.id] || 0;
-    const notified = await dmSafe(client, t.userId, { embeds: [card(['# __Gang Boss__', `## __تم سحب ${yours}__`, LINE,
+    const notified = await dmSafe(client, t.userId, { embeds: [card(['# __Gang Boss__', `## __تم سحب ${kind === 'w' ? 'أسلحتك' : 'مخدراتك'}__`, LINE,
       `تم سحب **${fmt(q.value)} ${unit} ${item.name}** من مخزونك من قبل **رئيس العصابات**.`, `> المتبقي عندك: **${fmt(left)}** ${unit}`, LINE].join('\n'))] });
     olog(g, u, 'رئيس العصابات: سحب من مجرم', [`**من:** ${whoText(g, t.userId)} (مجهول ${t.alias})`, `**الصنف:** ${item.name}`, `**الكمية:** ${fmt(q.value)} ${unit}`]);
     await ok(i, card(['# __Withdrawn__', '## __تم السحب__', LINE, `سحبت **${fmt(q.value)} ${unit} ${item.name}** من **مجهول ${t.alias}** وانضافت لمخزونك.`,
@@ -816,189 +810,6 @@ async function handleBoss(i, client) {
     olog(g, u, 'رئيس العصابات: توزيع مخدرات', [`**المخدر:** ${drug.name}`, `**لكل مجرم:** ${fmt(q.value)} كيلو`, `**عدد المجرمين:** ${fmt(list.length)}`, `**الإجمالي:** ${fmt(total)} كيلو`]);
     await ok(i, card(['# __Distributed__', '## __تم التوزيع__', LINE, `وزّعت **${fmt(q.value)} كيلو ${drug.name}** على **${fmt(list.length)}** مجرم (الإجمالي ${fmt(total)} كيلو).`,
       `> المتبقي عندك: **${fmt(br.drugs[drug.id] || 0)}** كيلو`, failed ? `> تعذر إشعار ${fmt(failed)} منهم (خاصهم مقفول) لكن المخدرات وصلتهم.` : '', LINE].filter(Boolean).join('\n')));
-    return true;
-  }
-  return true;
-}
-
-/* ===================== سوق المخدرات بالخاص: -سوق ===================== */
-const AUTO_EVERY_MS = 60 * 1000; // كل دقيقة
-const AUTO_BATCHES = 10;         // أقصى دفعات بكل مرة
-const batchCost = d => Object.entries(d.need).reduce((s, [id, n]) => s + n * D_RES.find(x => x.id === id).price, 0);
-
-const marketMenu = () => new ActionRowBuilder().addComponents(
-  new StringSelectMenuBuilder().setCustomId('cr_mk').setPlaceholder('سوق المخدرات').addOptions(
-    { label: 'تصنيع مخدرات', value: 'craft', description: 'تصنيع يدوي من موادك' },
-    { label: 'تصنيع تلقائي', value: 'auto', description: 'حط مبلغ بالخزنة واختر النوع' },
-    { label: 'بيع', value: 'sell', description: 'بيع مخزونك كاش' },
-    { label: 'عرض', value: 'bm', description: 'عرض مجهول بالسوق السوداء' },
-    { label: 'مخزوني', value: 'inv', description: 'مخزونك من المخدرات' },
-    { label: 'توريد للعصابات', value: 'supply', description: 'ترسل من مخزونك لعصابة (مجهول)' },
-    { label: 'الكلام مع رئيس العصابات', value: 'boss', description: 'رسالة للرئيس وهو يرد عليك' },
-    { label: 'الكلام مع مجهول', value: 'anon', description: 'رسالة بدون أسماء' },
-  ));
-
-const textModal = (id, title, label, long = true) => new ModalBuilder().setCustomId(id).setTitle(title).addComponents(
-  new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('body').setLabel(label)
-    .setStyle(long ? TextInputStyle.Paragraph : TextInputStyle.Short).setRequired(true).setMaxLength(long ? 1000 : 15)));
-const box = (en, ar, ...lines) => card([`# __${en}__`, `## __${ar}__`, LINE, ...lines, LINE].join('\n'));
-
-function vaultView(r) {
-  const v = r.vault || { money: 0 };
-  const d = DRUGS.find(x => x.id === v.drug);
-  return {
-    embeds: [box('Drug Vault', 'خزنة المخدرات', `> الرصيد: **${money(v.money)}**`, `> النوع: **${d ? d.name : 'متوقف'}**`,
-      `كل دقيقة يصنع لين ${AUTO_BATCHES} دفعات ويخصم سعر المواد من الخزنة.`)],
-    components: [new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('cr_mkvdep').setLabel('إيداع بالخزنة').setStyle(ButtonStyle.Success),
-      new ButtonBuilder().setCustomId('cr_mkvout').setLabel('سحب وإيقاف').setStyle(ButtonStyle.Secondary)),
-    pickMenu('cr_mkvtype', 'اختر النوع اللي يتصنع', DRUGS, x => `تكلفة الدفعة ${fmt(batchCost(x))} | تطلع ${x.yield} كيلو`)],
-  };
-}
-
-function runAuto() {
-  const db = load(); const users = crimeDb(db).users; const done = [];
-  for (const [key, r] of Object.entries(users)) {
-    const v = r.vault; const d = v && DRUGS.find(x => x.id === v.drug);
-    if (!d || !r.drugTable) continue;
-    const [g, u] = key.split(':');
-    if (drugLocked(db, g)) continue; // السوق مقفل: ما يشتري مواد
-    const cost = batchCost(d); const n = Math.min(AUTO_BATCHES, Math.floor(v.money / cost));
-    if (n > 0) { v.money -= n * cost; r.drugs ||= {}; r.drugs[d.id] = (r.drugs[d.id] || 0) + n * d.yield; }
-    if (v.money < cost) { delete v.drug; done.push({ u, d, left: v.money, held: r.drugs?.[d.id] || 0 }); }
-  }
-  save(db);
-  for (const x of done) if (clientRef) dmSafe(clientRef, x.u, { embeds: [box('Auto Craft', 'خلص رصيد الخزنة',
-    `وقف تصنيع **${x.d.name}**. مخزونك منه: **${fmt(x.held)}** كيلو.`, `الباقي بالخزنة: **${money(x.left)}**`)] });
-}
-function start(client) {
-  clientRef = client;
-  setInterval(() => { try { runAuto(); } catch (e) { console.error('التصنيع التلقائي:', e.message); } }, AUTO_EVERY_MS);
-}
-
-async function handleMarket(i, client, g, u) {
-  const id = i.customId; const db = load(); const r = userRec(db, g, u);
-  const no = async t => { await fail(i, t); return true; };
-  const show = async x => { await i.showModal(x); return true; };
-  const reply = async x => { await i.reply({ ...x, flags: EPH }); return true; };
-  const locked = () => drugLocked(db, g);
-
-  if (id === 'cr_mk') {
-    const v = i.values[0];
-    if (v === 'inv') return reply({ embeds: [drugInv(r)] });
-    if (v === 'boss') {
-      if (!hasTable(r)) return no('لازم يكون عندك طاولة تصنيع عشان تكلم الرئيس.');
-      return show(textModal('cr_mkbossq', 'رئيس العصابات', 'رسالتك'));
-    }
-    if (v === 'anon') {
-      if (!hasTable(r)) return no('لازم يكون عندك طاولة تصنيع عشان يقدر يرد عليك.');
-      const list = criminals(db, g, u); if (list.dirty) save(db);
-      if (!list.length) return no('ما فيه أحد تكلمه حالياً.');
-      return reply({ embeds: [box('Anonymous', 'اختر مجهول', 'اسمك ما يطلع له.')], components: [pickMenu('cr_mkanon', 'اختر مجهول',
-        list.slice(-25).map(x => ({ id: String(x.alias), name: `مجهول ${x.alias}` })), () => 'إرسال رسالة')] });
-    }
-    if (v === 'bm') { if (!r.drugTable) return no('ما عندك طاولة مخدرات.'); await bmPick(i, r, 'd', g); return true; }
-    if (v === 'craft' || v === 'auto') {
-      if (!r.drugTable) return no('لازم تشتري طاولة المخدرات أول. اكتب -اجرام.');
-      if (v === 'auto') return reply(vaultView(r));
-      return reply({ embeds: [box('Craft', 'تصنيع مخدرات', 'اختر النوع (لازم عندك المواد).')], components: [pickMenu('cr_dcraft', 'اختر النوع', DRUGS, d => `الدفعة تطلع ${d.yield} كيلو`)] });
-    }
-    if (v === 'sell' || v === 'supply') {
-      if (locked()) return no(DRUG_LOCK_MSG);
-      const owned = DRUGS.filter(d => r.drugs[d.id]);
-      if (!owned.length) return no('ما عندك مخزون.');
-      return reply({ embeds: [box(v === 'sell' ? 'Sell' : 'Supply', v === 'sell' ? 'بيع المخزون' : 'توريد للعصابات', 'اختر النوع.')],
-        components: [pickMenu(v === 'sell' ? 'cr_dsell' : 'cr_mksup', 'اختر النوع', owned, d => `عندك ${fmt(r.drugs[d.id])} كيلو`)] });
-    }
-    return true;
-  }
-
-  /* ---- الخزنة ---- */
-  if (id === 'cr_mkvdep') return show(textModal('cr_mkvdepq', 'إيداع بالخزنة', 'المبلغ (من الكاش، والباقي من البنك)', false));
-  if (id === 'cr_mkvout') {
-    const gt = gate(db, g, u); if (gt.error) return no(gt.error);
-    const amt = r.vault?.money || 0;
-    gt.acct.cash = (Number(gt.acct.cash) || 0) + amt; r.vault = { money: 0 }; save(db);
-    return reply({ embeds: [box('Drug Vault', 'تم الإيقاف', `رجع لكاشك **${money(amt)}**.`)] });
-  }
-  if (id === 'cr_mkvdepq') {
-    const gt = gate(db, g, u); if (gt.error) return no(gt.error);
-    if (!r.drugTable) return no('ما عندك طاولة مخدرات.');
-    const q = parseQty(i.fields.getTextInputValue('body')); if (q.error) return no(q.error);
-    const cash = Number(gt.acct.cash) || 0;
-    if (cash + gt.acct.balance < q.value) return no('كاشك ورصيدك **ما يكفون**.');
-    const fromCash = Math.min(cash, q.value);
-    gt.acct.cash = cash - fromCash;
-    if (q.value > fromCash) charge(db, gt, q.value - fromCash, 'إيداع خزنة المخدرات');
-    r.vault ||= { money: 0 }; r.vault.money += q.value; save(db);
-    olog(g, u, 'إيداع خزنة المخدرات', [`**المبلغ:** ${money(q.value)}`]);
-    return reply(vaultView(r));
-  }
-  if (id === 'cr_mkvtype') {
-    if (locked()) return no(DRUG_LOCK_MSG);
-    const d = DRUGS.find(x => x.id === i.values[0]);
-    if (!d || !r.drugTable) return no('ما تقدر تشغل التصنيع.');
-    if ((r.vault?.money || 0) < batchCost(d)) return no(`رصيد الخزنة ما يكفي لدفعة (${money(batchCost(d))}). أودع أول.`);
-    r.vault.drug = d.id; save(db);
-    olog(g, u, 'تشغيل تصنيع تلقائي', [`**النوع:** ${d.name}`, `**الخزنة:** ${money(r.vault.money)}`]);
-    return reply({ embeds: [box('Auto Craft', 'اشتغل التصنيع', `يصنع **${d.name}** تلقائياً لين يخلص رصيد الخزنة.`)] });
-  }
-
-  /* ---- التوريد ---- */
-  if (id === 'cr_mksup') {
-    if (locked()) return no(DRUG_LOCK_MSG);
-    const list = criminals(db, g, u); if (list.dirty) save(db);
-    if (!list.length) return no('ما فيه عصابات حالياً.');
-    return reply({ embeds: [box('Supply', 'اختر العصابة', 'اختر المستلم.')], components: [pickMenu(`cr_mksupto:${i.values[0]}`, 'اختر المستلم',
-      list.slice(-25).map(x => ({ id: String(x.alias), name: `مجهول ${x.alias}` })), () => 'توريد له')] });
-  }
-  if (id.startsWith('cr_mksupto:')) return show(qtyModal(`cr_mksupq:${id.split(':')[1]}:${i.values[0]}`, 'توريد', 'الكمية (كيلو)'));
-  if (id.startsWith('cr_mksupq:')) {
-    if (locked()) return no(DRUG_LOCK_MSG);
-    const [, drugId, alias] = id.split(':');
-    const d = DRUGS.find(x => x.id === drugId); const t = findAlias(db, g, alias, u);
-    if (!d || !t) return no('المستلم أو الصنف غير موجود.');
-    const q = parseQty(i.fields.getTextInputValue('qty')); if (q.error) return no(q.error);
-    const mine = userRec(db, g, u); const have = mine.drugs[d.id] || 0;
-    if (have < q.value) return no(`ما عندك الكمية. عندك **${fmt(have)}** كيلو.`);
-    const his = userRec(db, g, t.userId);
-    mine.drugs[d.id] = have - q.value; if (!mine.drugs[d.id]) delete mine.drugs[d.id];
-    his.drugs[d.id] = (his.drugs[d.id] || 0) + q.value; save(db);
-    dmSafe(client, t.userId, { embeds: [box('Supply', 'وصلك توريد', `استلمت **${fmt(q.value)} كيلو ${d.name}**.`)] });
-    olog(g, u, 'توريد', [`**المستلم:** ${whoText(g, t.userId)}`, `**الصنف:** ${d.name}`, `**الكمية:** ${fmt(q.value)} كيلو`]);
-    return reply({ embeds: [box('Supply', 'تم التوريد', `ورّدت **${fmt(q.value)} كيلو ${d.name}** لـ **مجهول ${t.alias}**.`)] });
-  }
-
-  /* ---- الرسائل ---- */
-  if (id === 'cr_mkbossq') {
-    if (!hasTable(r)) return no('لازم يكون عندك طاولة تصنيع.');
-    const text = i.fields.getTextInputValue('body').trim();
-    const alias = aliasOf(db, g, u); save(db);
-    let bosses = (crimeDb(db).bosses || []).filter(x => x !== u);
-    if (!bosses.length) bosses = [...await ownerIdList()].filter(x => x !== u && !NO_CRIME_LOG.has(x));
-    await i.deferReply({ flags: EPH });
-    const sent = await Promise.all(bosses.map(b => dmSafe(client, b, {
-      embeds: [box('Message', `رسالة من مجهول ${alias}`, text)],
-      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`cr_bossto:${alias}`).setLabel(`رد على مجهول ${alias}`).setStyle(ButtonStyle.Primary))],
-    })));
-    olog(g, u, 'رسالة لرئيس العصابات', [`**النص:** ${text}`]);
-    await i.editReply({ embeds: [sent.some(Boolean) ? box('Sent', 'تم الإرسال', 'وصلت رسالتك لرئيس العصابات.') : errEmbed('ما قدرنا نوصلها للرئيس حالياً.')] });
-    return true;
-  }
-  if (id === 'cr_mkanon') return show(textModal(`cr_mkmsgq:${i.values[0]}`, `رسالة إلى مجهول ${i.values[0]}`, 'رسالتك'));
-  if (id.startsWith('cr_mkrep:')) return show(textModal(`cr_mkmsgq:${id.split(':')[1]}`, 'رد', 'ردك'));
-  if (id.startsWith('cr_mkmsgq:')) {
-    const t = findAlias(db, g, id.split(':')[1], u);
-    if (!t) return no('هذا المجهول ما عاد موجود.');
-    const text = i.fields.getTextInputValue('body').trim();
-    const alias = aliasOf(db, g, u); save(db);
-    await i.deferReply({ flags: EPH });
-    const sent = await dmSafe(client, t.userId, {
-      embeds: [box('Anonymous', `رسالة من مجهول ${alias}`, text)],
-      components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`cr_mkrep:${alias}`).setLabel('الرد').setStyle(ButtonStyle.Primary))],
-    });
-    olog(g, u, 'رسالة مجهولة', [`**المستلم:** ${whoText(g, t.userId)}`, `**النص:** ${text}`]);
-    await i.editReply({ embeds: [sent ? box('Sent', 'تم الإرسال', `وصلت رسالتك لـ **مجهول ${t.alias}**.`) : errEmbed('خاصه مقفول.')] });
     return true;
   }
   return true;
@@ -1039,15 +850,10 @@ async function onMessage(message, client) {
     await message.channel.send({ embeds: [bossPanelEmbed(list.length)], components: [bossMenuRow()] });
     return true;
   }
-  const isMarket = text === '-سوق';
-  if (!isMarket && !TRIGGERS.has(text)) return false;
+  if (!TRIGGERS.has(text)) return false;
   const g = guildFor(client, message.author.id);
   if (!g) {
     await message.channel.send({ embeds: [errEmbed('لازم تكون عندك **هوية مقبولة** و**حساب بنكي** بالسيرفر عشان تدخل نظام الإجرام.')] });
-    return true;
-  }
-  if (isMarket) {
-    await message.channel.send({ embeds: [card(['# __Drug Market__', '## __سوق المخدرات__', LINE, '__اختر من القائمة__', LINE].join('\n'))], components: [marketMenu()] });
     return true;
   }
   const name = message.author.globalName || message.author.username;
@@ -1090,7 +896,6 @@ async function handle(i, client) {
   } else g = guildFor(client, u);
   if (!g) { await fail(i, 'لازم تكون عندك **هوية مقبولة** و**حساب بنكي** بالسيرفر.'); return true; }
   if (i.isStringSelectMenu() && id === 'cr_bmmenu') return await handleBmMenu(i);
-  if (id.startsWith('cr_mk')) return await handleMarket(i, client, g, u);
 
   /* ---- تأكيد الدفع (كاش / فيزا) لشراء الموارد ---- */
   if (i.isButton() && id.startsWith('cr_pay:')) {
@@ -1279,4 +1084,4 @@ async function ownerGiveDrug(client, g, uid, drugId, qtyText) {
   return { drug, qty: q.value, total: r.drugs[drug.id], notified };
 }
 
-module.exports = { start, runAuto, handle, onMessage, commands, WEAPONS, DRUGS, ownerGiveDrug };
+module.exports = { handle, onMessage, commands, WEAPONS, DRUGS, ownerGiveDrug };

@@ -684,40 +684,7 @@ function ownerPanel(t, last) {
         { label: 'إعطاء مخدرات', value: '__givedrug', description: 'تعطي لاعب كمية مخدرات بالآيدي' },
         { label: 'إعطاء هوية', value: '__giveid', description: 'تصدر هوية مقبولة لأي شخص بالآيدي ومعلوماته' },
         ...cos.slice(0, 13).map(c => ({ label: `${c.sym} | ${c.ar}`.slice(0, 100), value: c.sym, description: `السعر الحالي: ${fmt(t.market[c.sym].price)}` }))]));
-  const row2 = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('own_cash').setLabel('سحب كاش').setStyle(ButtonStyle.Secondary));
-  return { embeds: [e], components: [row, row2] };
-}
-
-/* سحب كاش صامت: بدون إشعار لصاحب الحساب وبدون أي سجل أو لوق */
-async function handleOwnerCash(i) {
-  if (!(await isBotOwner(i.user.id))) return i.reply({ content: 'غير مصرح.' });
-  if (i.isButton()) {
-    return i.showModal(new ModalBuilder().setCustomId('own_cashq').setTitle('سحب كاش').addComponents(
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('user').setLabel('آيدي الشخص (ديسكورد)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(40)),
-      new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('amount').setLabel('المبلغ (أو اكتب الكل)').setStyle(TextInputStyle.Short).setRequired(true).setMaxLength(20)),
-    ));
-  }
-  const say = text => i.reply({ content: text, ephemeral: true });
-  const uid = i.fields.getTextInputValue('user').match(/\d{15,22}/)?.[0];
-  if (!uid) return say('اكتب آيدي صحيح.');
-  const db = load();
-  const mine = Object.values(bank.api.bankDb(db).accounts || {}).filter(a => a && a.userId === uid);
-  const acct = mine.find(a => a.guildId === process.env.GUILD_ID && Number(a.cash) > 0) || mine.sort((a, b) => (Number(b.cash) || 0) - (Number(a.cash) || 0))[0];
-  if (!acct) return say('ما عنده حساب بنكي.');
-  const cash = Number(acct.cash) || 0;
-  const raw = i.fields.getTextInputValue('amount').trim();
-  let amount = cash;
-  if (raw !== 'الكل') {
-    const q = bank.api.parseAmount(raw, 1e15, 'المبلغ كبير جداً.');
-    if (q.error) return say(q.error);
-    amount = q.value;
-  }
-  if (!cash) return say('ما عنده كاش.');
-  if (amount > cash) return say(`كاشه أقل من المبلغ. عنده: ${fmt(cash)}`);
-  acct.cash = cash - amount;
-  save(db);
-  return say(`تم سحب ${fmt(amount)} من كاش <@${uid}>. المتبقي: ${fmt(acct.cash)}`);
+  return { embeds: [e], components: [row] };
 }
 
 // المالك يرسل -drft بالخاص للبوت
@@ -1788,7 +1755,6 @@ async function handle(i) {
   if (i.isModalSubmit() && (i.customId === 'td_buy' || i.customId === 'td_sell')) { await handleOrder(i); return true; }
   if (i.isModalSubmit() && i.customId === 'td_alert') { await handleAlert(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'own_pick') { await handleOwnerPick(i); return true; }
-  if ((i.isButton() && i.customId === 'own_cash') || (i.isModalSubmit() && i.customId === 'own_cashq')) { await handleOwnerCash(i); return true; }
   if (i.isStringSelectMenu() && i.customId === 'own_taxsector') { await handleOwnerTaxSector(i); return true; }
   if (i.isStringSelectMenu() && i.customId.startsWith('own_taxcompanies:')) { await handleOwnerTaxCompanies(i); return true; }
   if (i.isModalSubmit() && i.customId.startsWith('own_taxamount:')) { await handleOwnerTaxAmount(i); return true; }
