@@ -952,6 +952,7 @@ client.once(Events.ClientReady, async () => {
   try { identity.migrateIdNumbers(); } catch (e) { console.error('فشل تحويل أرقام الهويات', e); }
   trading.start(client); // سوق الأسهم (تحديث كل 30 ثانية)
   bank.start(client); // فحص القروض المتأخرة والضرائب
+  require('./web').start(); // موقع البنك
   crime.start(client); // التصنيع التلقائي للمخدرات
   invest.start(client); // تسوية الاستثمارات
   companies.start(client); // نظام الشركات والمصانع والتصدير
