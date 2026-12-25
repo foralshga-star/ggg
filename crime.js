@@ -1279,4 +1279,34 @@ async function ownerGiveDrug(client, g, uid, drugId, qtyText) {
   return { drug, qty: q.value, total: r.drugs[drug.id], notified };
 }
 
-module.exports = { start, runAuto, handle, onMessage, commands, WEAPONS, DRUGS, ownerGiveDrug, D_RES, opCraftDrug, opBuyRes, opSell, opCraftWeapon, opBuyTable, W_RES };
+module.exports = { start, runAuto, handle, onMessage, commands, WEAPONS, DRUGS, ownerGiveDrug, D_RES, opCraftDrug, opBuyRes, opSell, opCraftWeapon, opBuyTable, W_RES, opGiveWeapon };
+
+// خزنة التصنيع التلقائي من الموقع (نفس منطق أزرار البوت)
+module.exports.webVault = (g, u, action, value) => {
+  const db = load(); const gt = gate(db, g, u); if (gt.error) return gt;
+  const r = userRec(db, g, u);
+  if (!r.drugTable) return { error: 'ما عندك طاولة مخدرات.' };
+  if (action === 'out') {
+    const amt = r.vault?.money || 0;
+    gt.acct.cash = (Number(gt.acct.cash) || 0) + amt; r.vault = { money: 0 }; save(db);
+    return { msg: `وقف التصنيع ورجع لكاشك ${fmt(amt)}.` };
+  }
+  if (action === 'dep') {
+    const q = parseQty(value); if (q.error) return q;
+    const cash = Number(gt.acct.cash) || 0;
+    if (cash + gt.acct.balance < q.value) return { error: 'كاشك ورصيدك ما يكفون.' };
+    const fromCash = Math.min(cash, q.value);
+    gt.acct.cash = cash - fromCash;
+    if (q.value > fromCash) charge(db, gt, q.value - fromCash, 'إيداع خزنة المخدرات');
+    r.vault ||= { money: 0 }; r.vault.money += q.value; save(db);
+    olog(g, u, 'إيداع خزنة المخدرات', [`**المبلغ:** ${money(q.value)}`]);
+    return {};
+  }
+  if (drugLocked(db, g)) return { error: DRUG_LOCK_MSG };
+  const d = DRUGS.find(x => x.id === value);
+  if (!d) return { error: 'اختر النوع.' };
+  if ((r.vault?.money || 0) < batchCost(d)) return { error: `رصيد الخزنة ما يكفي لدفعة (${fmt(batchCost(d))}).` };
+  r.vault.drug = d.id; save(db);
+  olog(g, u, 'تشغيل تصنيع تلقائي', [`**النوع:** ${d.name}`, `**الخزنة:** ${money(r.vault.money)}`]);
+  return { msg: `اشتغل تصنيع ${d.name}.` };
+};

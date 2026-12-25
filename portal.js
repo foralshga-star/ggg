@@ -85,6 +85,7 @@ function view(tab, p, db) {
     return mine.map(c => { const i = INDUSTRIES[c.sector]; return !i ? '' : `<div class="box"><h3>${esc(c.name)}</h3><p><small>${i.name}، الأرباح ${n(c.profit)}</small></p>
       ${i.resources?.length ? `<p>المواد: ${stock(c.inv?.res, i.resources)}</p>${form('cbuy', pick(c.id, 'id', i.resources), 'اشتر مواد')}<br>` : ''}
       <p>المنتجات: ${stock(c.inv?.prod, i.products || [])}</p>${i.resources?.length ? form('cmake', pick(c.id, 'id', i.products), 'صنّع') : ''}${i.products?.length ? form('csell', pick(c.id, 'id', i.products), 'بع') : ''}</div>`; }).join('')
+      + `<div class="box"><h3>اطرح أسهم شركة</h3>${form('list', '<input name="name" placeholder="اسم الشركة بالسوق" required> <input name="sym" placeholder="الرمز بالإنجليزي" required> <input type="number" name="price" placeholder="سعر السهم" required>', 'اطرح الأسهم')}</div>`
       + `<div class="box"><h3>شركة جديدة</h3>${form('cnew', `<select name="sector">${Object.entries(INDUSTRIES).map(([k, i]) => `<option value="${k}">${i.name}</option>`).join('')}</select> <input name="name" placeholder="اسم الشركة" required>`, 'أنشئ الشركة')}<p><small>للمستثمرين فقط. مصنع النفط له رسوم إنشاء.</small></p></div>`;
   }
   if (tab === 'bank') {
@@ -104,14 +105,14 @@ function view(tab, p, db) {
   if (tab === 'stocks') {
     const t = db.trade || {}, pf = t.portfolios?.[p.key];
     if (!pf) return `<div class="box">ما عندك محفظة استثمارية.<br>${form('portfolio', '', 'افتح محفظة')}</div>`;
-    return `<div class="grid">${Object.entries(t.market || {}).map(([sym, m]) => `<div class="box"><h3><bdi>${esc(sym)}</bdi></h3><div class="big">${n(m.price)}</div>تملك: ${n(pf.holdings?.[sym]?.shares)} سهم<br>${form('stockbuy', hidden('id', sym) + qty, 'شراء')}${form('stocksell', hidden('id', sym) + qty, 'بيع')}</div>`).join('') || '<div class="box">السوق فاضي.</div>'}</div>`;
+    return `<div class="grid">${Object.entries(t.market || {}).map(([sym, m]) => `<div class="box"><h3><bdi>${esc(sym)}</bdi></h3><div class="big">${n(m.price)}</div>تملك: ${n(pf.holdings?.[sym]?.shares)} سهم<br>${form('stockbuy', hidden('id', sym) + qty, 'شراء')}${form('stocksell', hidden('id', sym) + qty, 'بيع')}${form('alert', hidden('id', sym), t.alerts?.[p.key]?.syms?.includes(sym) ? 'ألغ التنبيه' : 'نبهني')}</div>`).join('') || '<div class="box">السوق فاضي.</div>'}</div>`;
   }
   if (tab === 'weapons') {
     const r = db.crime?.users?.[p.key];
     if (!r?.weaponTable) return `<div class="box">ما عندك طاولة أسلحة.<br>${form('table', hidden('id', 'w'), 'اشتر الطاولة')}</div>`;
     return `<div class="box"><h3>المواد</h3>${crime.W_RES.map(x => `${x.name}: <b>${n(r.wRes?.[x.id])}</b> (${n(x.price)} ريال)`).join('<br>')}<br>
       ${form('wbuy', `<select name="id">${crime.W_RES.map(x => `<option value="${x.id}">${x.name}</option>`).join('')}</select>${qty}<select name="method"><option value="visa">فيزا</option><option value="cash">كاش</option></select>`, 'اشتر')}</div>
-      <div class="grid">${Object.values(crime.WEAPONS).map(w => `<div class="box"><h3>${w.name}</h3>الدفعة تطلع ${w.yield} قطع، سعر القطعة ${n(w.sell)}<br>${Object.entries(w.need).map(([id, c]) => `${c} ${crime.W_RES.find(x => x.id === id).name}`).join('، ')}<br>عندك: <b>${n(r.weapons?.[w.id])}</b><br>${form('wcraft', qty, 'صنّع')}${form('wsell', hidden('id', w.id) + qty, 'بع')}</div>`).join('')}</div>`;
+      <div class="grid">${Object.values(crime.WEAPONS).map(w => `<div class="box"><h3>${w.name}</h3>الدفعة تطلع ${w.yield} قطع، سعر القطعة ${n(w.sell)}<br>${Object.entries(w.need).map(([id, c]) => `${c} ${crime.W_RES.find(x => x.id === id).name}`).join('، ')}<br>عندك: <b>${n(r.weapons?.[w.id])}</b><br>${form('give', '<input name="target" placeholder="آيدي اللاعب" required>' + qty, 'أعط سلاح')}<br>${form('wcraft', qty, 'صنّع')}${form('wsell', hidden('id', w.id) + qty, 'بع')}</div>`).join('')}</div>`;
   }
   if (tab === 'drugs') {
     const r = db.crime?.users?.[p.key];
@@ -119,10 +120,24 @@ function view(tab, p, db) {
     const res = crime.D_RES;
     return `<div class="box"><h3>المواد</h3>${res.map(x => `${x.name}: <b>${n(r.dRes?.[x.id])}</b> (${n(x.price)} ريال)`).join('<br>')}<br>
       ${form('buy', `<select name="id">${res.map(x => `<option value="${x.id}">${x.name}</option>`).join('')}</select>${qty}<select name="method"><option value="visa">فيزا</option><option value="cash">كاش</option></select>`, 'اشتر')}</div>
+      <div class="box"><h3>التصنيع التلقائي</h3>رصيد الخزنة: <b>${n(r.vault?.money)}</b>، ${r.vault?.drug ? `يصنع ${crime.DRUGS.find(d => d.id === r.vault.drug)?.name}` : 'متوقف'}<br>
+        ${form('vdep', '<input type="number" name="amount" min="1" placeholder="المبلغ" required>', 'أودع بالخزنة')}${form('vrun', `<select name="id">${crime.DRUGS.map(d => `<option value="${d.id}">${d.name}</option>`).join('')}</select>`, 'شغّل')}${form('vout', '', 'اسحب وأوقف')}</div>
       <div class="grid">${crime.DRUGS.map(d => `<div class="box"><h3>${d.name}</h3><p><small>${d.danger}</small><br>الدفعة: ${Object.entries(d.need).map(([id, c]) => `${c} ${res.find(x => x.id === id).name}`).join('، ')}<br>تطلع ${d.yield} كيلو، سعر الكيلو ${n(d.sell)}<br>عندك: <b>${n(r.drugs?.[d.id])}</b> كيلو</p>
       ${form('craft', hidden('id', d.id) + qty, 'صنّع')}${form('sell', hidden('id', d.id) + qty, 'بع')}</div>`).join('')}</div>`;
   }
   return `<div class="box"><h2>${esc(p.id.name)}</h2>رقم الهوية: <bdi>${esc(p.id.idNumber)}</bdi></div><img src="/card.png" alt="بطاقة هويتك">`;
+}
+
+// تسجيل عمليات الموقع في روم لوق البنك (السحب ما ينسجل، مثل البوت)
+const LOGGED = { confirm: 'تحويل', deposit: 'إيداع (كاش إلى بنك)', repay: 'تسديد قرض', tax: 'دفع ضرائب الدولة' };
+async function logBank(client, p, action, out) {
+  const guild = client.guilds.cache.get(p.g);
+  if (!guild || !LOGGED[action] || out.error) return;
+  const amount = out.amount ?? out.pay;
+  await api.blog(guild, `${LOGGED[action]} (من الموقع)`, [api.who(load(), p.g, p.u),
+    ...(amount ? [{ name: 'المبلغ', value: api.money(amount), inline: true }] : []),
+    ...(out.toId ? [{ name: 'المستلم', value: `${out.toId.name} | ${out.to.iban}`, inline: true }] : []),
+    ...(out.ref ? [{ name: 'رقم العملية', value: String(out.ref), inline: true }] : [])]).catch(e => console.error('[WEB] لوق', e.message));
 }
 
 async function act(f, p, client) {
@@ -162,6 +177,12 @@ async function act(f, p, client) {
     case 'cbuy': return companies._t.opBuyRes(p.g, p.u, f.get('cid'), id, q);
     case 'cmake': return companies._t.opCraft(p.g, p.u, f.get('cid'), id, q);
     case 'csell': return companies._t.opSell(p.g, p.u, f.get('cid'), id, q);
+    case 'alert': return trading._t.opToggleAlert(p.g, p.u, id);
+    case 'list': return companies._t.opStock(p.g, p.u, { name: f.get('name'), sym: f.get('sym'), price: f.get('price') });
+    case 'give': return crime.opGiveWeapon(client, p.g, p.u, f.get('target') || '', q);
+    case 'vdep': return crime.webVault(p.g, p.u, 'dep', f.get('amount') || '');
+    case 'vrun': return crime.webVault(p.g, p.u, 'run', id);
+    case 'vout': return crime.webVault(p.g, p.u, 'out');
     case 'table': return crime.opBuyTable(p.g, p.u, id === 'w' ? 'w' : 'd');
     case 'wbuy': return crime.opBuyRes(p.g, p.u, 'w', id, q, f.get('method') === 'cash' ? 'cash' : 'visa');
     case 'wcraft': return crime.opCraftWeapon(p.g, p.u, q);
@@ -220,8 +241,9 @@ async function handle(req, res, url, client) {
     let raw = '';
     for await (const chunk of req) { raw += chunk; if (raw.length > 2000) return req.destroy(); }
     const f = new URLSearchParams(raw), out = await act(f, p, client);
+    await logBank(client, p, f.get('act'), out);
     const msg = out.error ? plain(out.error) : out.msg || 'تمت العملية.';
-    const tab = { repay: 'absher', tax: 'absher', deposit: 'bank', withdraw: 'bank', transfer: 'bank', confirm: 'bank', loan: 'bank', join: 'invest', invest: 'invest', cnew: 'companies', cbuy: 'companies', cmake: 'companies', csell: 'companies', portfolio: 'stocks', stockbuy: 'stocks', stocksell: 'stocks', wbuy: 'weapons', wcraft: 'weapons', wsell: 'weapons' }[f.get('act')] || (f.get('act') === 'table' && f.get('id') === 'w' ? 'weapons' : 'drugs');
+    const tab = { repay: 'absher', tax: 'absher', deposit: 'bank', withdraw: 'bank', transfer: 'bank', confirm: 'bank', loan: 'bank', alert: 'stocks', list: 'companies', give: 'weapons', join: 'invest', invest: 'invest', cnew: 'companies', cbuy: 'companies', cmake: 'companies', csell: 'companies', portfolio: 'stocks', stockbuy: 'stocks', stocksell: 'stocks', wbuy: 'weapons', wcraft: 'weapons', wsell: 'weapons' }[f.get('act')] || (f.get('act') === 'table' && f.get('id') === 'w' ? 'weapons' : 'drugs');
     return go(res, `/?tab=${tab}`, [cookie('m', Buffer.from(msg.slice(0, 500)).toString('base64url'), 20)]);
   }
   if (url.pathname === '/card.png') {
