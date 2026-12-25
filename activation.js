@@ -467,3 +467,28 @@ async function handle(i, client) {
 }
 
 module.exports = { commands, handle, _t: { lookupRoblox } };
+
+// طلب التفعيل من الموقع (نفس شروط ورسالة المراجعة حق البوت)
+module.exports.submitFromWeb = async (guild, member, f) => {
+  const u = member.id, id = k(guild.id, u);
+  const db = load(); const A = actDb(db); const st = A.settings[guild.id];
+  if (!st?.requestChannel || !st.grantRole) return 'نظام التفعيل لسه ما انضبط.';
+  if (A.recs[id]?.status === 'pending') return 'طلب تفعيلك قيد المراجعة.';
+  if (A.recs[id]?.status === 'accepted' && member.roles.cache.has(st.grantRole)) return 'حسابك مفعل من قبل.';
+  const realName = String(f.realName || '').trim().split(/\s+/).join(' '), age = Number(normDigits(String(f.age || '')));
+  const source = String(f.source || '').trim(), ambition = String(f.ambition || '').trim();
+  if (realName.split(' ').length < 3 || !/^[\p{L}' -]+$/u.test(realName) || realName.length > 80) return 'اكتب اسمك الثلاثي بالحروف.';
+  if (!Number.isInteger(age) || age < MIN_AGE || age > MAX_AGE) return 'اكتب عمر منطقي.';
+  if (source.length < 2 || source.length > 200 || ambition.length < 3 || ambition.length > 300) return 'اكتب إجابة أوضح في (من وين عرفتنا) و(الطموح).';
+  const roblox = await lookupRoblox(String(f.roblox || '').trim().slice(0, 30));
+  if (!roblox) return 'ما لقيت حساب روبلوكس بهذا الاسم.';
+  if (robloxTaken(load(), guild.id, roblox.id, u)) return 'حساب روبلوكس مستخدم مع عضو ثاني.';
+  const rec = { userId: u, guildId: guild.id, realName, age, source, ambition, status: 'pending', at: new Date().toISOString(),
+    roblox: { id: roblox.id, name: roblox.name, display: roblox.display, created: roblox.created } };
+  const channel = await guild.channels.fetch(st.requestChannel);
+  const sent = await channel.send({ ...REVIEW_PING, embeds: [appEmbed(rec, null, !!roblox.image)],
+    files: roblox.image ? [new AttachmentBuilder(roblox.image, { name: 'roblox.png' })] : [], components: [reviewRow(u)] });
+  rec.messageId = sent.id;
+  const fresh = load(); actDb(fresh).recs[id] = rec; save(fresh);
+  return 'انرسل طلب التفعيل للإدارة.';
+};

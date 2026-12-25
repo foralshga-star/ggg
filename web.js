@@ -40,7 +40,7 @@ function render(url) {
   const loans = Object.values(bank.loans || {});
   const list = accounts.map(([, a]) => a);
   const nameOf = (g, u) => db.ids?.[`${g}:${u}`]?.name || 'بدون هوية';
-  const link = a => `<a href="/?u=${encodeURIComponent(`${a.guildId}:${a.userId}`)}">${esc(nameOf(a.guildId, a.userId))}</a>`;
+  const link = a => `<a href="/admin?u=${encodeURIComponent(`${a.guildId}:${a.userId}`)}">${esc(nameOf(a.guildId, a.userId))}</a>`;
   const txRows = txs => txs.map(t => [date(t.at), esc(TYPE[t.type] || t.type), n(t.amount), t.bal === undefined ? '-' : n(t.bal), esc(t.note || '-')]);
   const txHead = ['الوقت', 'العملية', 'المبلغ', 'الرصيد بعدها', 'ملاحظة'];
   const loanTable = ls => table(['رقم', 'العميل', 'المبلغ', 'المسدد', 'الحالة', 'التسليم', 'السبب'],
@@ -49,9 +49,9 @@ function render(url) {
   const key = url.searchParams.get('u');
   if (key) {
     const a = bank.accounts?.[key];
-    if (!a) return '<p>الحساب غير موجود. <a href="/">ارجع للقائمة</a></p>';
+    if (!a) return '<p>الحساب غير موجود. <a href="/admin">ارجع للقائمة</a></p>';
     const holdings = Object.entries(db.trade?.portfolios?.[key]?.holdings || {});
-    return `<p><a href="/">كل الحسابات</a></p><h2>${esc(nameOf(a.guildId, a.userId))}</h2>
+    return `<p><a href="/admin">كل الحسابات</a></p><h2>${esc(nameOf(a.guildId, a.userId))}</h2>
       <p>الايبان <bdi>${esc(a.iban)}</bdi>، رقم الهوية <bdi>${esc(db.ids?.[key]?.idNumber || '-')}</bdi></p>
       <p>البنك ${n(a.balance)}، الكاش ${n(a.cash)}، ضرائب مستحقة ${n(a.taxDue)}</p>
       <h3>العمليات</h3>${table(txHead, txRows([...(a.tx || [])].reverse()))}
@@ -65,7 +65,7 @@ function render(url) {
   let body;
   if (tab === 'all') {
     const s = url.searchParams.get('s');
-    body = `<p>${Object.keys(db).map(k => `<a href="/?tab=all&s=${encodeURIComponent(k)}">${esc(SECTION[k] || k)}</a>`).join(' | ')}</p>`
+    body = `<p>${Object.keys(db).map(k => `<a href="/admin?tab=all&s=${encodeURIComponent(k)}">${esc(SECTION[k] || k)}</a>`).join(' | ')}</p>`
       + (s && Object.hasOwn(db, s) ? `<h3>${esc(SECTION[s] || s)}</h3>${show(db[s], db)}` : '<p>اختر القسم.</p>')
       + '<p><a href="/data.json">تنزيل data.json كامل</a></p>';
   } else if (tab === 'tx') {
@@ -89,7 +89,7 @@ function render(url) {
   const active = loans.filter(l => l.status === 'accepted' && !l.paidAt);
   return `<div class="total"><span>مجموع الفلوس في البلد (ريال دريفت تايمي)</span><b>${n(sum(list, a => a.balance) + sum(list, a => a.cash))}</b></div>
     <p>في البنك ${n(sum(list, a => a.balance))}، كاش ${n(sum(list, a => a.cash))}، قروض قائمة ${n(sum(active, l => l.amount - (l.paid || 0)))}، ضرائب مستحقة ${n(sum(list, a => a.taxDue))}، عدد الحسابات ${n(list.length)}</p>
-    <nav>${Object.entries(tabs).map(([id, label]) => `<a href="/?tab=${id}"${id === tab ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>${body}`;
+    <nav>${Object.entries(tabs).map(([id, label]) => `<a href="/admin?tab=${id}"${id === tab ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>${body}`;
 }
 
 const page = body => `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>بنك دريفت تايم المركزي</title>
@@ -104,12 +104,15 @@ nav{display:flex;flex-wrap:wrap;gap:18px;border-bottom:1px solid var(--line);mar
 input,button{font:inherit;padding:8px 12px;margin:0 0 10px 6px;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--ink)}</style>
 <h1>بنك دريفت تايم المركزي</h1>${body}</html>`;
 
-function start() {
+function start(client) {
   const password = process.env.WEB_PASSWORD;
-  if (!password || password.length < 8) return console.warn('[WEB] الموقع مقفل: حط WEB_PASSWORD (8 خانات أو أكثر)');
+  const adminOn = !!password && password.length >= 8;
   const fails = new Map(); // ip -> { count, at }
-  http.createServer((req, res) => {
+  http.createServer(async (req, res) => {
     try {
+      const url = new URL(req.url, 'http://localhost');
+      if (url.pathname !== '/admin' && url.pathname !== '/data.json') return await require('./portal').handle(req, res, url, client);
+      if (!adminOn) { res.writeHead(404); return res.end(); }
       const ip = String(req.headers['x-real-ip'] || req.socket.remoteAddress);
       let f = fails.get(ip);
       if (f && Date.now() - f.at > 15 * 60 * 1000) { fails.delete(ip); f = null; }
@@ -122,7 +125,6 @@ function start() {
         return res.end('Unauthorized');
       }
       fails.delete(ip);
-      const url = new URL(req.url, 'http://localhost');
       if (url.pathname === '/data.json') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="data.json"', 'Cache-Control': 'no-store' });
         return res.end(JSON.stringify(load(), null, 2));

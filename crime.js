@@ -1279,4 +1279,4 @@ async function ownerGiveDrug(client, g, uid, drugId, qtyText) {
   return { drug, qty: q.value, total: r.drugs[drug.id], notified };
 }
 
-module.exports = { start, runAuto, handle, onMessage, commands, WEAPONS, DRUGS, ownerGiveDrug };
+module.exports = { start, runAuto, handle, onMessage, commands, WEAPONS, DRUGS, ownerGiveDrug, D_RES, opCraftDrug, opBuyRes, opSell };

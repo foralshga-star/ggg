@@ -744,3 +744,22 @@ async function runOwnerIssue(client, guild, owner, userId, dm) {
 }
 
 module.exports = { commands, handle, migrateIdNumbers, removeFiles, issueIdentity, startOwnerIssue };
+
+// تقديم الهوية من الموقع (الاسم والعمر من الشخصية المقبولة)
+module.exports.submitFromWeb = async (guild, userId, blood, faceBuf) => {
+  const id = k(guild.id, userId), db = load(), st = db.idSettings[guild.id];
+  if (!st?.reviewChannel) return 'لسه ما انحدد روم الهويات.';
+  const problem = characterProblem(db, guild.id, userId);
+  if (problem) return problem.replace(/\*\*|`/g, '');
+  if (db.ids[id]) return 'عندك هوية موجودة أو قيد المراجعة.';
+  if (!BLOODS.includes(blood)) return 'اختر فصيلة الدم.';
+  if (!faceBuf?.length || !(await require('./card').prepareFace(faceBuf))) return 'ارفع صورة وجه واضحة (jpg أو png).';
+  const c = db.chars[id];
+  const rec = { userId, guildId: guild.id, name: c.name, age: c.age, birth: c.birth, birthplace: c.birthplace, blood, status: 'pending' };
+  fs.writeFileSync(facePath(guild.id, userId), faceBuf);
+  const channel = await guild.channels.fetch(st.reviewChannel);
+  await channel.send({ ...REVIEW_PING, embeds: [appEmbed(rec, '**تقديم من الموقع:** البيانات مطابقة للشخصية المقبولة.')],
+    files: [new AttachmentBuilder(facePath(guild.id, userId), { name: 'face.png' })], components: [reviewRow(userId)] });
+  const fresh = load(); fresh.ids[id] = rec; save(fresh);
+  return 'انرسل تقديم الهوية للإدارة.';
+};
