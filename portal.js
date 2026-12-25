@@ -6,6 +6,8 @@ const { load, IMG_DIR } = require('./store');
 const bank = require('./bank');
 const crime = require('./crime');
 const trading = require('./trading');
+const invest = require('./invest');
+const companies = require('./companies');
 const { renderIdCard } = require('./card');
 const apply = require('./apply');
 
@@ -42,15 +44,49 @@ nav{display:flex;justify-content:center;flex-wrap:wrap;gap:8px 28px;border-block
 .box{background:linear-gradient(160deg,#1b1c1f,#0b0b0c 70%);border:1px solid var(--line);border-top-color:#66696f;border-radius:14px;padding:22px;margin-bottom:18px}
 .big{font:600 52px 'Reem Kufi',Tahoma;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px}img{max-width:100%;border-radius:14px;border:1px solid var(--line)}
 input,select,button,.btn{font:inherit;max-width:100%;padding:9px 16px;border-radius:8px;border:1px solid #45474c;background:#08080a;color:var(--ink);margin:4px 0}button,.btn{background:var(--silver);color:#000;border:0;font-weight:700;cursor:pointer;display:inline-block}button:hover,.btn:hover{filter:brightness(1.15)}:focus-visible{outline:2px solid #fff;outline-offset:2px}
-input[type=number]{width:100px}form{display:inline-block;margin-inline-end:8px}p small{color:var(--mute)}</style>
+input[type=number]{width:100px}form{display:inline-block;margin-inline-end:8px}p small{color:var(--mute)}.pass{position:relative;overflow:hidden;max-width:520px;margin:8px auto 28px;aspect-ratio:1.7;padding:26px;border-radius:22px;background:linear-gradient(125deg,#55585d,#141517 40%,#2b2d31 65%,#0c0c0d);border:1px solid #777a80;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 30px 60px #000}
+.pass::after{content:'';position:absolute;inset:0;background:repeating-linear-gradient(115deg,transparent 0 14px,#ffffff07 14px 15px);pointer-events:none}.pass strong{font:600 clamp(24px,6vw,38px) 'Reem Kufi',Tahoma}.pass span{color:#c6c8cc}.pass div{display:flex;justify-content:space-between;letter-spacing:3px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}.tile{min-height:130px;padding:18px;border-radius:18px;border:1px solid var(--line);background:linear-gradient(150deg,#222327,#09090a 75%);display:flex;flex-direction:column;justify-content:flex-end;transition:border-color .2s,transform .2s}
+.tile:hover,.tile:focus-visible{border-color:#d5d7da;transform:translateY(-3px)}.tile b{font:600 21px 'Reem Kufi',Tahoma;color:#fff}.tile span{font-size:13px}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);margin-bottom:22px}.out{text-align:center}
+@media(prefers-reduced-motion:reduce){.tile{transition:none}}</style>
 <main><h1>DRFT TIME</h1>${nav}${body}</main></html>`;
 
 const form = (act, inner, label) => `<form method="post" action="/do"><input type="hidden" name="act" value="${act}">${inner}<button>${label}</button></form>`;
 const qty = '<input type="number" name="qty" min="1" value="1" required aria-label="الكمية">';
 const hidden = (k, v) => `<input type="hidden" name="${k}" value="${esc(v)}">`;
 
+const TITLES = { id: 'هويتي', bank: 'البنك', absher: 'أبشر', stocks: 'الأسهم', invest: 'الاستثمار', companies: 'شركاتي', weapons: 'طاولة الأسلحة', drugs: 'طاولة المخدرات' };
+
+// الرئيسية: بطاقة اللاعب ثم مربعات الخدمات
+function home(p, db) {
+  const acct = db.bank?.accounts?.[p.key];
+  const mine = Object.values(db.cos?.companies || {}).filter(c => c.owner === p.u && c.guildId === p.g).length;
+  const active = Object.values(db.invest?.items || {}).filter(x => x.userId === p.u && x.guildId === p.g && x.status === 'active').length;
+  const info = { id: 'بطاقتك الرسمية', bank: acct ? `${n(acct.balance)} ريال` : 'بدون حساب', absher: 'القروض والضرائب', stocks: 'محفظتك والسوق', invest: `${active} استثمار شغال`, companies: `${mine} شركة`, weapons: 'صناعة وبيع', drugs: 'صناعة وبيع' };
+  const tile = (href, title, sub) => `<a class="tile" href="${href}"><b>${title}</b><span>${sub}</span></a>`;
+  return `<section class="pass"><span>مملكة دريفت تايم</span><strong>${esc(p.id.name)}</strong><div><bdi>${esc(p.id.idNumber)}</bdi><bdi>${acct ? esc(acct.iban) : ''}</bdi></div></section>
+    <div class="tiles">${Object.entries(TITLES).map(([k, t]) => tile(`/?tab=${k}`, t, info[k])).join('')}${tile('/apply', 'التقديم', 'الشخصية والتفعيل والهوية')}</div><p class="out"><a href="/logout">تسجيل الخروج</a></p>`;
+}
+
 function view(tab, p, db) {
   const acct = db.bank?.accounts?.[p.key];
+  if (tab === 'invest') {
+    if (!db.invest?.investors?.[p.key]) return `<div class="box">تصير مستثمر برسوم ${n(invest._t.INVESTOR_FEE)} ريال.<br>${form('join', '', 'صير مستثمر')}</div>`;
+    const items = Object.values(db.invest.items || {}).filter(x => x.userId === p.u && x.guildId === p.g).reverse().slice(0, 20);
+    return `<div class="box"><h3>استثمار جديد</h3>${form('invest', '<input name="what" placeholder="وش بتستثمر فيه؟" required> <input type="number" name="amount" min="1000" max="25000" placeholder="المبلغ" required>', 'استثمر')}</div>
+      <div class="box"><h3>استثماراتك</h3>${items.map(x => `<p>${esc(x.what)}: ${n(x.amount)} <small>${x.status === 'active' ? `ينتهي ${new Date(x.maturesAt).toLocaleTimeString('en-GB', { timeZone: 'Asia/Riyadh' })}` : 'انتهى'}</small></p>`).join('') || 'ما عندك استثمارات.'}</div>`;
+  }
+  if (tab === 'companies') {
+    const { INDUSTRIES } = companies._t;
+    const mine = Object.values(db.cos?.companies || {}).filter(c => c.owner === p.u && c.guildId === p.g);
+    const stock = (bag, list) => list.map(x => `${x.name}: <b>${n(bag?.[x.id]?.qty ?? bag?.[x.id])}</b>`).join('، ');
+    const pick = (cid, name, list) => hidden('cid', cid) + `<select name="${name}">${list.map(x => `<option value="${x.id}">${x.name}</option>`).join('')}</select>${qty}`;
+    return mine.map(c => { const i = INDUSTRIES[c.sector]; return !i ? '' : `<div class="box"><h3>${esc(c.name)}</h3><p><small>${i.name}، الأرباح ${n(c.profit)}</small></p>
+      ${i.resources?.length ? `<p>المواد: ${stock(c.inv?.res, i.resources)}</p>${form('cbuy', pick(c.id, 'id', i.resources), 'اشتر مواد')}<br>` : ''}
+      <p>المنتجات: ${stock(c.inv?.prod, i.products || [])}</p>${i.resources?.length ? form('cmake', pick(c.id, 'id', i.products), 'صنّع') : ''}${i.products?.length ? form('csell', pick(c.id, 'id', i.products), 'بع') : ''}</div>`; }).join('')
+      + `<div class="box"><h3>شركة جديدة</h3>${form('cnew', `<select name="sector">${Object.entries(INDUSTRIES).map(([k, i]) => `<option value="${k}">${i.name}</option>`).join('')}</select> <input name="name" placeholder="اسم الشركة" required>`, 'أنشئ الشركة')}<p><small>للمستثمرين فقط. مصنع النفط له رسوم إنشاء.</small></p></div>`;
+  }
   if (tab === 'bank') {
     if (!acct) return '<div class="box">ما عندك حساب بنكي. افتحه من الديسكورد.</div>';
     return `<div class="box">رصيدك البنكي<div class="big">${n(acct.balance)}</div>كاش: ${n(acct.cash)}<br>الايبان: <bdi>${esc(acct.iban)}</bdi><br>${['deposit', 'withdraw'].map(a => form(a, '<input type="number" name="amount" min="1" required aria-label="المبلغ">', a === 'deposit' ? 'أودع' : 'اسحب')).join('')}</div>
@@ -120,6 +156,12 @@ async function act(f, p, client) {
       codes.delete(p.u);
       return bank._t.opTransfer(c.g, p.u, c.iban, c.amount);
     }
+    case 'join': return invest._t.opJoin(p.g, p.u);
+    case 'invest': return invest._t.opInvest(p.g, p.u, f.get('what'), f.get('amount') || '');
+    case 'cnew': return companies._t.opCreate(p.g, p.u, f.get('sector'), f.get('name'));
+    case 'cbuy': return companies._t.opBuyRes(p.g, p.u, f.get('cid'), id, q);
+    case 'cmake': return companies._t.opCraft(p.g, p.u, f.get('cid'), id, q);
+    case 'csell': return companies._t.opSell(p.g, p.u, f.get('cid'), id, q);
     case 'table': return crime.opBuyTable(p.g, p.u, id === 'w' ? 'w' : 'd');
     case 'wbuy': return crime.opBuyRes(p.g, p.u, 'w', id, q, f.get('method') === 'cash' ? 'cash' : 'visa');
     case 'wcraft': return crime.opCraftWeapon(p.g, p.u, q);
@@ -170,7 +212,7 @@ async function handle(req, res, url, client) {
       const msg = await apply.submit(req, guild, uid);
       return go(res, '/apply', [cookie('m', Buffer.from(msg.slice(0, 500)).toString('base64url'), 30)]);
     }
-    return send(flash() + apply.view(guild.id, uid), '<nav><a href="/">الرئيسية</a><a href="/logout">خروج</a></nav>');
+    return send(flash() + apply.view(guild.id, uid), '<header><a href="/">رجوع</a><h2>التقديم</h2></header>');
   }
 
   if (req.method === 'POST' && url.pathname === '/do') {
@@ -179,7 +221,7 @@ async function handle(req, res, url, client) {
     for await (const chunk of req) { raw += chunk; if (raw.length > 2000) return req.destroy(); }
     const f = new URLSearchParams(raw), out = await act(f, p, client);
     const msg = out.error ? plain(out.error) : out.msg || 'تمت العملية.';
-    const tab = { repay: 'absher', tax: 'absher', deposit: 'bank', withdraw: 'bank', transfer: 'bank', confirm: 'bank', loan: 'bank', portfolio: 'stocks', stockbuy: 'stocks', stocksell: 'stocks', wbuy: 'weapons', wcraft: 'weapons', wsell: 'weapons' }[f.get('act')] || (f.get('act') === 'table' && f.get('id') === 'w' ? 'weapons' : 'drugs');
+    const tab = { repay: 'absher', tax: 'absher', deposit: 'bank', withdraw: 'bank', transfer: 'bank', confirm: 'bank', loan: 'bank', join: 'invest', invest: 'invest', cnew: 'companies', cbuy: 'companies', cmake: 'companies', csell: 'companies', portfolio: 'stocks', stockbuy: 'stocks', stocksell: 'stocks', wbuy: 'weapons', wcraft: 'weapons', wsell: 'weapons' }[f.get('act')] || (f.get('act') === 'table' && f.get('id') === 'w' ? 'weapons' : 'drugs');
     return go(res, `/?tab=${tab}`, [cookie('m', Buffer.from(msg.slice(0, 500)).toString('base64url'), 20)]);
   }
   if (url.pathname === '/card.png') {
@@ -188,10 +230,9 @@ async function handle(req, res, url, client) {
     res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' });
     return res.end(png);
   }
-  const tabs = { id: 'هويتي', bank: 'البنك', absher: 'أبشر', stocks: 'الأسهم', weapons: 'طاولة الأسلحة', drugs: 'طاولة المخدرات' };
-  const tab = tabs[url.searchParams.get('tab')] ? url.searchParams.get('tab') : 'id';
-  send(flash() + view(tab, p, db),
-    `<nav>${Object.entries(tabs).map(([k, v]) => `<a href="/?tab=${k}"${k === tab ? ' aria-current="page"' : ''}>${v}</a>`).join('')}<a href="/apply">التقديم</a><a href="/logout">خروج</a></nav>`);
+  const tab = url.searchParams.get('tab');
+  if (!TITLES[tab]) return send(flash() + home(p, db));
+  send(flash() + view(tab, p, db), `<header><a href="/">رجوع</a><h2>${TITLES[tab]}</h2></header>`);
 }
 
 module.exports = { handle };
