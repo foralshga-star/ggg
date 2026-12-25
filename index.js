@@ -982,3 +982,28 @@ client.login(process.env.TOKEN).catch(error => {
   console.error('[DRF LOGIN ERROR] فشل تسجيل دخول البوت:', error?.message || error);
   process.exit(1);
 });
+
+// إنشاء شخصية من الموقع (نفس شروط البوت ويوصل لروم المراجعة)
+client.submitCharacter = async (guild, userId, f, img) => {
+  const settings = load().settings[guild.id];
+  if (!settings?.reviewChannel) return 'لسه ما انحدد روم القبول والرفض.';
+  if (load().chars[key(guild.id, userId)]) return 'عندك شخصية موجودة أو قيد المراجعة.';
+  const name = String(f.name || '').trim().split(/\s+/).join(' '), parts = name.split(' ');
+  if (parts.length < 3 || name.length > 80 || !parts.every(p => /^[\p{L}'-]{2,}$/u.test(p))) return 'اكتب اسم ثلاثي بالحروف.';
+  if (BANNED_NAMES.some(b => parts.map(normalizeAr).includes(normalizeAr(b)))) return 'هذا الاسم ممنوع (اسم مشهور).';
+  const age = Number(f.age), birth = parseBirth(String(f.birth || ''));
+  if (!Number.isInteger(age) || age < MIN_AGE || age > 80) return 'اكتب عمر صحيح.';
+  if (!birth || calcAge(birth) !== age) return 'تاريخ الميلاد (يوم/شهر/سنة) لازم يطابق العمر.';
+  const ambition = String(f.ambition || '').trim(), birthplace = String(f.birthplace || '').trim(), roblox = String(f.roblox || '').trim();
+  if (ambition.length < 3 || ambition.length > 200 || birthplace.length < 2 || birthplace.length > 100 || roblox.length < 3 || roblox.length > 40) return 'أكمل الطموح ومكان الولادة واسم روبلوكس.';
+  if (f.pledge !== 'yes') return 'لازم تتعهد بعدم التخريب.';
+  if (!img?.length || !(await require('./card').prepareFace(img))) return 'ارفع صورة شخصيتك (jpg أو png).';
+  fs.writeFileSync(imgPath(guild.id, userId), img);
+  const rec = { userId, guildId: guild.id, name, age, birth: birth.text, ambition, birthplace, roblox, status: 'pending', reviewMessageId: null };
+  const channel = await guild.channels.fetch(settings.reviewChannel);
+  const sent = await channel.send({ ...REVIEW_PING, embeds: [charEmbed(rec)],
+    files: [new AttachmentBuilder(imgPath(guild.id, userId), { name: 'character.png' })], components: [reviewRow(userId)] });
+  rec.reviewMessageId = sent.id;
+  const fresh = load(); fresh.chars[key(guild.id, userId)] = rec; save(fresh);
+  return 'انرسل طلب الشخصية للإدارة.';
+};

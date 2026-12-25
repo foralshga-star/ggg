@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const { load, IMG_DIR } = require('./store');
 const bank = require('./bank');
 const crime = require('./crime');
+const trading = require('./trading');
 const { renderIdCard } = require('./card');
 const apply = require('./apply');
 
@@ -13,6 +14,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const n = v => Number(v || 0).toLocaleString('en-US');
 const plain = s => String(s).replace(/\*\*|`/g, '');
 let cfg = null;
+const codes = new Map(); // تحويلات تنتظر رمز التحقق
 
 const sign = v => crypto.createHmac('sha256', cfg.secret).update(v).digest('base64url');
 const cookies = req => Object.fromEntries((req.headers.cookie || '').split(';').map(c => c.trim().split('=')));
@@ -32,14 +34,15 @@ function me(db, u) {
 
 const page = (body, nav = '') => `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DRFT TIME</title>
 <link href="https://fonts.googleapis.com/css2?family=Reem+Kufi:wght@600&family=IBM+Plex+Sans+Arabic:wght@400;700&display=swap" rel="stylesheet">
-<style>:root{--bg:#0b1426;--card:#132039;--ink:#f3eee2;--mute:#a9b2c6;--gold:#cfae6b}
-body{margin:0;background:radial-gradient(ellipse at top,#1b2d52,var(--bg) 60%) fixed var(--bg);color:var(--ink);font:16px/1.7 'IBM Plex Sans Arabic',Tahoma,sans-serif;min-height:100vh}
-main{max-width:920px;margin:auto;padding:24px 16px}h1,h2,h3{font-family:'Reem Kufi',Tahoma,sans-serif;color:var(--gold);margin:.4em 0}h1{font-size:44px;text-align:center;direction:ltr;letter-spacing:4px}
-nav{display:flex;justify-content:center;flex-wrap:wrap;gap:26px;border-block:1px solid #cfae6b55;padding:10px;margin-bottom:24px}a{color:var(--mute);text-decoration:none}nav a[aria-current]{color:var(--gold);font-weight:700}
-.box{background:var(--card);border:1px solid #cfae6b44;border-radius:4px;padding:18px;margin-bottom:16px;box-shadow:inset 0 0 0 4px var(--card),inset 0 0 0 5px #cfae6b22}
-.big{font:600 40px 'Reem Kufi',Tahoma;color:var(--gold)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}img{max-width:100%;border-radius:8px}
-input,select,button,.btn{font:inherit;padding:8px 14px;border-radius:3px;border:1px solid #cfae6b77;background:#0b1426;color:var(--ink);margin:4px 0}button,.btn{background:var(--gold);color:#0b1426;font-weight:700;cursor:pointer;display:inline-block}
-input[type=number]{width:90px}form{display:inline-block;margin-inline-end:8px}p small{color:var(--mute)}</style>
+<style>:root{color-scheme:dark;--bg:#000;--ink:#e9e9ea;--mute:#8e9196;--line:#2c2e31;--silver:linear-gradient(105deg,#7d8085,#f4f4f5 35%,#9a9da2 60%,#dcdde0 85%,#75787d)}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(120% 60% at 50% 0,#222326,#000 70%) fixed #000;color:var(--ink);font:16px/1.8 'IBM Plex Sans Arabic',Tahoma,sans-serif;min-height:100vh}
+main{max-width:960px;margin:auto;padding:32px 18px}h1,h2,h3{font-family:'Reem Kufi',Tahoma,sans-serif;margin:.3em 0}
+h1,.big{background:var(--silver);-webkit-background-clip:text;background-clip:text;color:transparent}h1{font-size:clamp(40px,11vw,76px);text-align:center;direction:ltr;letter-spacing:8px}
+nav{display:flex;justify-content:center;flex-wrap:wrap;gap:8px 28px;border-block:1px solid var(--line);padding:12px;margin-bottom:28px}a{color:var(--mute);text-decoration:none}nav a:hover,nav a[aria-current]{color:#fff}nav a[aria-current]{border-bottom:1px solid #fff}
+.box{background:linear-gradient(160deg,#1b1c1f,#0b0b0c 70%);border:1px solid var(--line);border-top-color:#66696f;border-radius:14px;padding:22px;margin-bottom:18px}
+.big{font:600 52px 'Reem Kufi',Tahoma;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px}img{max-width:100%;border-radius:14px;border:1px solid var(--line)}
+input,select,button,.btn{font:inherit;max-width:100%;padding:9px 16px;border-radius:8px;border:1px solid #45474c;background:#08080a;color:var(--ink);margin:4px 0}button,.btn{background:var(--silver);color:#000;border:0;font-weight:700;cursor:pointer;display:inline-block}button:hover,.btn:hover{filter:brightness(1.15)}:focus-visible{outline:2px solid #fff;outline-offset:2px}
+input[type=number]{width:100px}form{display:inline-block;margin-inline-end:8px}p small{color:var(--mute)}</style>
 <main><h1>DRFT TIME</h1>${nav}${body}</main></html>`;
 
 const form = (act, inner, label) => `<form method="post" action="/do"><input type="hidden" name="act" value="${act}">${inner}<button>${label}</button></form>`;
@@ -51,6 +54,9 @@ function view(tab, p, db) {
   if (tab === 'bank') {
     if (!acct) return '<div class="box">ما عندك حساب بنكي. افتحه من الديسكورد.</div>';
     return `<div class="box">رصيدك البنكي<div class="big">${n(acct.balance)}</div>كاش: ${n(acct.cash)}<br>الايبان: <bdi>${esc(acct.iban)}</bdi><br>${['deposit', 'withdraw'].map(a => form(a, '<input type="number" name="amount" min="1" required aria-label="المبلغ">', a === 'deposit' ? 'أودع' : 'اسحب')).join('')}</div>
+      <div class="box"><h3>تحويل</h3>${form('transfer', '<input name="iban" placeholder="ايبان المستلم" required> <input type="number" name="amount" min="1" max="100000" placeholder="المبلغ" required>', 'أرسل رمز التحقق')}
+      ${codes.has(p.u) ? form('confirm', '<input name="code" placeholder="الرمز من الخاص" required>', 'أكد التحويل') : ''}</div>
+      <div class="box"><h3>طلب قرض</h3>${form('loan', '<input type="number" name="amount" min="1" placeholder="المبلغ" required> <input name="duration" placeholder="المدة: 3 أيام" required> <input name="job" placeholder="وظيفتك" required> <input name="reason" placeholder="سبب القرض" required>', 'اطلب القرض')}</div>
       <div class="box"><h3>آخر العمليات</h3>${[...(acct.tx || [])].reverse().slice(0, 30).map(t => `<p>${/_in$|^gift$|sell|sale|income|distribute|add|rise|salary|^deposit$/.test(t.type) ? '+' : '-'}${n(t.amount)} <small>${esc(t.note || t.type)}، ${esc(String(t.at).slice(0, 10))}</small></p>`).join('') || 'ما فيه عمليات.'}</div>`;
   }
   if (tab === 'absher') {
@@ -59,9 +65,21 @@ function view(tab, p, db) {
       <div class="box"><h3>قروضي</h3>${loans.map(l => `<p>قرض ${esc(l.id)}: المتبقي ${n(api.loanRemaining(l))} ${form('repay', hidden('id', l.id), 'سدد القرض')}</p>`).join('') || 'ما عليك قروض.'}</div>
       <div class="box"><h3>الضرائب</h3>${acct?.taxDue > 0 ? `المستحق ${n(acct.taxDue)} ${form('tax', '', 'ادفع الضرائب')}` : 'ما عليك ضرائب.'}</div>`;
   }
+  if (tab === 'stocks') {
+    const t = db.trade || {}, pf = t.portfolios?.[p.key];
+    if (!pf) return `<div class="box">ما عندك محفظة استثمارية.<br>${form('portfolio', '', 'افتح محفظة')}</div>`;
+    return `<div class="grid">${Object.entries(t.market || {}).map(([sym, m]) => `<div class="box"><h3><bdi>${esc(sym)}</bdi></h3><div class="big">${n(m.price)}</div>تملك: ${n(pf.holdings?.[sym]?.shares)} سهم<br>${form('stockbuy', hidden('id', sym) + qty, 'شراء')}${form('stocksell', hidden('id', sym) + qty, 'بيع')}</div>`).join('') || '<div class="box">السوق فاضي.</div>'}</div>`;
+  }
+  if (tab === 'weapons') {
+    const r = db.crime?.users?.[p.key];
+    if (!r?.weaponTable) return `<div class="box">ما عندك طاولة أسلحة.<br>${form('table', hidden('id', 'w'), 'اشتر الطاولة')}</div>`;
+    return `<div class="box"><h3>المواد</h3>${crime.W_RES.map(x => `${x.name}: <b>${n(r.wRes?.[x.id])}</b> (${n(x.price)} ريال)`).join('<br>')}<br>
+      ${form('wbuy', `<select name="id">${crime.W_RES.map(x => `<option value="${x.id}">${x.name}</option>`).join('')}</select>${qty}<select name="method"><option value="visa">فيزا</option><option value="cash">كاش</option></select>`, 'اشتر')}</div>
+      <div class="grid">${Object.values(crime.WEAPONS).map(w => `<div class="box"><h3>${w.name}</h3>الدفعة تطلع ${w.yield} قطع، سعر القطعة ${n(w.sell)}<br>${Object.entries(w.need).map(([id, c]) => `${c} ${crime.W_RES.find(x => x.id === id).name}`).join('، ')}<br>عندك: <b>${n(r.weapons?.[w.id])}</b><br>${form('wcraft', qty, 'صنّع')}${form('wsell', hidden('id', w.id) + qty, 'بع')}</div>`).join('')}</div>`;
+  }
   if (tab === 'drugs') {
     const r = db.crime?.users?.[p.key];
-    if (!r?.drugTable) return '<div class="box">ما عندك طاولة مخدرات.</div>';
+    if (!r?.drugTable) return `<div class="box">ما عندك طاولة مخدرات.<br>${form('table', hidden('id', 'd'), 'اشتر الطاولة')}</div>`;
     const res = crime.D_RES;
     return `<div class="box"><h3>المواد</h3>${res.map(x => `${x.name}: <b>${n(r.dRes?.[x.id])}</b> (${n(x.price)} ريال)`).join('<br>')}<br>
       ${form('buy', `<select name="id">${res.map(x => `<option value="${x.id}">${x.name}</option>`).join('')}</select>${qty}<select name="method"><option value="visa">فيزا</option><option value="cash">كاش</option></select>`, 'اشتر')}</div>
@@ -71,12 +89,44 @@ function view(tab, p, db) {
   return `<div class="box"><h2>${esc(p.id.name)}</h2>رقم الهوية: <bdi>${esc(p.id.idNumber)}</bdi></div><img src="/card.png" alt="بطاقة هويتك">`;
 }
 
-function act(f, p) {
+async function act(f, p, client) {
   const id = f.get('id'), q = f.get('qty');
   switch (f.get('act')) {
     case 'craft': return crime.opCraftDrug(p.g, p.u, id, q);
     case 'sell': return crime.opSell(p.g, p.u, 'd', id, q);
     case 'buy': return crime.opBuyRes(p.g, p.u, 'd', id, q, f.get('method') === 'cash' ? 'cash' : 'visa');
+    case 'loan': {
+      const guild = client.guilds.cache.get(p.g);
+      return guild ? bank.loanFromWeb(guild, p.u, Object.fromEntries(f)) : { error: 'السيرفر غير متاح.' };
+    }
+    case 'transfer': {
+      const a = api.parseAmount(f.get('amount') || '', 100000, 'التحويل فوق 100,000 من البوت لأنه يحتاج إثبات.');
+      if (a.error) return a;
+      const iban = api.normDigits(f.get('iban') || '').trim();
+      const check = bank._t.opTransfer(p.g, p.u, iban, a.value, true);
+      if (check.error) return check;
+      const old = codes.get(p.u);
+      if (old && Date.now() - old.at < 60000) return { error: 'انتظر دقيقة قبل طلب رمز جديد.' };
+      const code = String(crypto.randomInt(100000, 1000000));
+      try { await (await client.users.fetch(p.u)).send(`أبشر: رمز تحويل ${n(a.value)} ريال إلى الايبان ${iban} هو ${code}. لا تعطيه أحد.`); }
+      catch { return { error: 'افتح الخاص عشان يوصلك رمز التحقق.' }; }
+      codes.set(p.u, { code, iban, amount: a.value, g: p.g, at: Date.now(), tries: 0 });
+      return { msg: 'وصلك رمز بالخاص، اكتبه وأكد التحويل.' };
+    }
+    case 'confirm': {
+      const c = codes.get(p.u);
+      if (!c || Date.now() - c.at > 5 * 60000 || ++c.tries > 5) { codes.delete(p.u); return { error: 'الرمز انتهى، اطلب رمز جديد.' }; }
+      if ((f.get('code') || '').trim() !== c.code) return { error: 'الرمز غلط.' };
+      codes.delete(p.u);
+      return bank._t.opTransfer(c.g, p.u, c.iban, c.amount);
+    }
+    case 'table': return crime.opBuyTable(p.g, p.u, id === 'w' ? 'w' : 'd');
+    case 'wbuy': return crime.opBuyRes(p.g, p.u, 'w', id, q, f.get('method') === 'cash' ? 'cash' : 'visa');
+    case 'wcraft': return crime.opCraftWeapon(p.g, p.u, q);
+    case 'wsell': return crime.opSell(p.g, p.u, 'w', id, q);
+    case 'portfolio': return trading._t.opCreatePortfolio(p.g, p.u);
+    case 'stockbuy': return trading._t.opBuy(p.g, p.u, id, q);
+    case 'stocksell': return trading._t.opSell(p.g, p.u, id, q);
     case 'repay': return api.opRepayLoan(p.g, p.u, id);
     case 'tax': return api.opPayTax(p.g, p.u);
     case 'deposit': case 'withdraw': {
@@ -127,9 +177,9 @@ async function handle(req, res, url, client) {
     if (req.headers.origin !== new URL(cfg.url).origin) { res.writeHead(403); return res.end(); }
     let raw = '';
     for await (const chunk of req) { raw += chunk; if (raw.length > 2000) return req.destroy(); }
-    const f = new URLSearchParams(raw), out = act(f, p);
-    const msg = out.error ? plain(out.error) : 'تمت العملية.';
-    const tab = { repay: 'absher', tax: 'absher', deposit: 'bank', withdraw: 'bank' }[f.get('act')] || 'drugs';
+    const f = new URLSearchParams(raw), out = await act(f, p, client);
+    const msg = out.error ? plain(out.error) : out.msg || 'تمت العملية.';
+    const tab = { repay: 'absher', tax: 'absher', deposit: 'bank', withdraw: 'bank', transfer: 'bank', confirm: 'bank', loan: 'bank', portfolio: 'stocks', stockbuy: 'stocks', stocksell: 'stocks', wbuy: 'weapons', wcraft: 'weapons', wsell: 'weapons' }[f.get('act')] || (f.get('act') === 'table' && f.get('id') === 'w' ? 'weapons' : 'drugs');
     return go(res, `/?tab=${tab}`, [cookie('m', Buffer.from(msg.slice(0, 500)).toString('base64url'), 20)]);
   }
   if (url.pathname === '/card.png') {
@@ -138,8 +188,7 @@ async function handle(req, res, url, client) {
     res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store' });
     return res.end(png);
   }
-  const tabs = { id: 'هويتي', bank: 'البنك', absher: 'أبشر', drugs: 'طاولة المخدرات' };
-  if (!db.crime?.users?.[p.key]?.drugTable) delete tabs.drugs;
+  const tabs = { id: 'هويتي', bank: 'البنك', absher: 'أبشر', stocks: 'الأسهم', weapons: 'طاولة الأسلحة', drugs: 'طاولة المخدرات' };
   const tab = tabs[url.searchParams.get('tab')] ? url.searchParams.get('tab') : 'id';
   send(flash() + view(tab, p, db),
     `<nav>${Object.entries(tabs).map(([k, v]) => `<a href="/?tab=${k}"${k === tab ? ' aria-current="page"' : ''}>${v}</a>`).join('')}<a href="/apply">التقديم</a><a href="/logout">خروج</a></nav>`);

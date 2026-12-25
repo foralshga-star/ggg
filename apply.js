@@ -7,7 +7,11 @@ const state = r => !r ? 'ما قدمت' : r.status === 'pending' ? 'قيد ال�
 
 function view(g, u) {
   const db = load(), key = `${g}:${u}`;
-  return `<div class="box"><h2>التفعيل</h2>الحالة: ${state(db.act?.recs?.[key])}<form method="post" action="/apply"><input type="hidden" name="act" value="activate">
+  return `<div class="box"><h2>الشخصية</h2>الحالة: ${state(db.chars?.[key])}<form method="post" action="/apply" enctype="multipart/form-data"><input type="hidden" name="act" value="character">
+    <p><input name="name" placeholder="الاسم الثلاثي" required> <input name="age" type="number" placeholder="العمر" required> <input name="birth" placeholder="الميلاد 15/3/2000" required></p>
+    <p><input name="birthplace" placeholder="مكان الولادة" required> <input name="ambition" placeholder="طموح الشخصية" required> <input name="roblox" placeholder="اسمك في روبلوكس" required></p>
+    <p>صورة الشخصية <input type="file" name="face" accept="image/*" required> <label><input type="checkbox" name="pledge" value="yes" required> أتعهد بعدم التخريب</label></p><button>أرسل طلب الشخصية</button></form></div>
+  <div class="box"><h2>التفعيل</h2>الحالة: ${state(db.act?.recs?.[key])}<form method="post" action="/apply"><input type="hidden" name="act" value="activate">
     <p><input name="realName" placeholder="اسمك الثلاثي" required> <input name="age" type="number" placeholder="العمر" required> <input name="roblox" placeholder="اسم حساب روبلوكس" required></p>
     <p><input name="source" placeholder="من وين عرفتنا" required> <input name="ambition" placeholder="طموحك في السيرفر" required></p><button>أرسل طلب التفعيل</button></form></div>
   <div class="box"><h2>الهوية</h2>الحالة: ${state(db.ids?.[key])}<form method="post" action="/apply" enctype="multipart/form-data"><input type="hidden" name="act" value="identity">
@@ -25,7 +29,9 @@ async function submit(req, guild, uid) {
   try {
     if (data.get('act') === 'activate') return await activation.submitFromWeb(guild, member, Object.fromEntries(data));
     const file = data.get('face');
-    return await identity.submitFromWeb(guild, uid, data.get('blood'), file?.arrayBuffer ? Buffer.from(await file.arrayBuffer()) : null);
+    const img = file?.arrayBuffer ? Buffer.from(await file.arrayBuffer()) : null;
+    if (data.get('act') === 'character') return await guild.client.submitCharacter(guild, uid, Object.fromEntries(data), img);
+    return await identity.submitFromWeb(guild, uid, data.get('blood'), img);
   } catch (e) {
     console.error('[WEB] تقديم', e);
     return 'صار خطأ، حاول مرة ثانية.';

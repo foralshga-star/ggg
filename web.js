@@ -94,8 +94,7 @@ function render(url) {
 
 const page = body => `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>بنك دريفت تايم المركزي</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;700&display=swap" rel="stylesheet">
-<style>:root{color-scheme:light dark;--bg:#eef0f2;--card:#fff;--ink:#1c232b;--line:#cfd4da;--acc:#0d6b57}
-@media(prefers-color-scheme:dark){:root{--bg:#14181d;--card:#1d232a;--ink:#e6e9ec;--line:#343c46;--acc:#5cc7ad}}
+<style>:root{color-scheme:dark;--bg:#000;--card:#111214;--ink:#e9e9ea;--line:#2c2e31;--acc:#c9ccd1}
 body{margin:0 auto;max-width:1100px;padding:20px;background:var(--bg);color:var(--ink);font:15px/1.7 'IBM Plex Sans Arabic',Tahoma,sans-serif}
 a{color:var(--acc)}h1{font-size:20px}.total{border-block:3px double var(--acc);padding:14px 0}.total b{display:block;font-size:clamp(30px,8vw,56px);font-variant-numeric:tabular-nums}
 ul{list-style:none;padding-inline-start:16px;border-inline-start:1px solid var(--line)}summary{cursor:pointer;color:var(--acc)}li{overflow-wrap:anywhere}

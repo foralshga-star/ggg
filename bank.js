@@ -1385,3 +1385,23 @@ async function handle(i, client) {
 module.exports = { commands, handle, start, closeAccountSync, logAccountClosed,
   api: { bankDb, gate, liteGate, pushTx, genRef, blog, card, errEmbed, money, fmt, LINE, normAr, normDigits, parseAmount, MAX_BALANCE,
     suspension, suspendText, isActiveLoan, loanRemaining, loanOverdue, loanLabel, loansOf, opRepayLoan, opPayTax, addTax, addTaxFlat, repaidEmbed, taxPaidEmbed, stamp, who, TAX_RATE, TAX_GRACE }, _t: { checkOverdue, opRepayLoan, opPayTax, addTax, parseDuration, suspension, opDistribute, findAccounts, opCreate, opTransfer, opCash, opLoanRequest, opLoanDecide, genIban } };
+
+// طلب قرض من الموقع: نفس شروط البوت ويوصل لروم القروض
+module.exports.loanFromWeb = async (guild, userId, f) => {
+  const am = parseAmount(f.amount || '', MAX_LOAN); if (am.error) return am;
+  const du = parseDuration(f.duration || ''); if (du.error) return du;
+  const reason = String(f.reason || '').trim().slice(0, 300), job = String(f.job || '').trim().slice(0, 100);
+  if (!reason || !job) return { error: 'اكتب سبب القرض ووظيفتك.' };
+  const r = opLoanRequest(guild.id, userId, { amount: am.value, reason, job, duration: du.ms, durationText: du.text });
+  if (r.error) return r;
+  try {
+    const ch = await guild.channels.fetch(r.channelId);
+    const sent = await ch.send({ ...REVIEW_PING, embeds: [loanEmbed(r.loan, r.idr, r.acct)], components: [loanRow(r.loan.id)] });
+    const db = load(); const l = bankDb(db).loans[r.loan.id]; if (l) { l.messageId = sent.id; save(db); }
+  } catch (e) {
+    console.error('[WEB] قرض', e.message);
+    const db = load(); delete bankDb(db).loans[r.loan.id]; save(db);
+    return { error: 'ما قدرت أرسل الطلب لروم القروض.' };
+  }
+  return {};
+};
